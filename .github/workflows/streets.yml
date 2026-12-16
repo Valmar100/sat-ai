@@ -1,6 +1,8 @@
 # Street-level map tiles for the whole country, from US Census TIGER/Line (public domain).
-# Each state builds in its own job; the pack job merges them, gzips every tile and publishes the
-# set on GitHub Pages (a CDN), at https://<owner>.github.io/<repo>/streets.
+# Each state builds in its own job; the pack job merges them, gzips every tile, keeps the packed set
+# as the "streets" release (streets.tar) and publishes it on GitHub Pages (a CDN) at
+# https://<owner>.github.io/<repo>/streets, with the interactive preview (site/) at the site's root.
+# pages.yml republishes the preview alone, reusing the release, without rebuilding tiles.
 # Point the server at it with BASEMAP_STREETS_URL=https://<owner>.github.io/<repo>/streets
 name: Street tiles (whole country)
 
@@ -13,6 +15,9 @@ on:
       year:
         description: TIGER/Line year
         default: '2024'
+      reuse_run:
+        description: 'Optional: id of an earlier run whose state builds to pack again (kept 7 days)'
+        default: ''
   push:
     branches: [main]
     paths: ['.github/workflows/streets.yml', 'server/tools/build_streets.py', 'server/tools/pack_streets.py']
@@ -41,6 +46,7 @@ jobs:
 
   build:
     needs: plan
+    if: ${{ !github.event.inputs.reuse_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -69,13 +75,15 @@ jobs:
           retention-days: 7
 
   pack:
-    needs: build
+    needs: [plan, build]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write   # the "streets" release
+      actions: read     # state builds from an earlier run
     steps:
       - uses: actions/checkout@v4
-        with:
-          sparse-checkout: server/tools
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -83,31 +91,31 @@ jobs:
         with:
           pattern: tiles-*
           path: parts
+          run-id: ${{ github.event.inputs.reuse_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Unpack
         run: |
           for t in parts/tiles-*/tiles-*.tar; do d="built/$(basename "$t" .tar)"; mkdir -p "$d"; tar -C "$d" -xf "$t"; rm "$t"; done
           du -sh built
       - name: Merge and gzip
         run: |
-          python3 server/tools/pack_streets.py --gzip --out site/streets built/* | tee pack.log
+          python3 server/tools/pack_streets.py --gzip --out _site/streets built/* | tee pack.log
           { echo '### Street tiles'; echo; tail -1 pack.log; echo
             if ls built/*/skipped-*.txt >/dev/null 2>&1; then echo "Counties census.gov would not send (no street detail there yet): $(cat built/*/skipped-*.txt | tr '\n' ' ')"; else echo 'Every county built.'; fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Site page
+      - name: Keep the packed tiles as the "streets" release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cat > site/index.html <<'HTML'
-          <!doctype html><meta charset="utf-8"><title>SAT.ai street tiles</title>
-          <body style="font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem">
-          <h1>SAT.ai street tiles</h1>
-          <p>Street-level map tiles for the SAT.ai drawn map, covering all 50 states, DC and Puerto Rico.
-          Built from US Census Bureau TIGER/Line (public domain). The tile list is in <a href="streets/index.json">streets/index.json</a>.</p>
-          <p>Source code: <a href="https://github.com/Valmar100/sat-ai">github.com/Valmar100/sat-ai</a></p>
-          HTML
-          touch site/.nojekyll
-          du -sh site
+          tar -C _site -cf streets.tar streets
+          gh release view streets >/dev/null 2>&1 || gh release create streets --title "Street tiles (whole country)" --notes "Packed street tiles from US Census TIGER/Line, used by the GitHub Pages site. Rebuilt by the Street tiles workflow."
+          gh release upload streets streets.tar --clobber
+          rm streets.tar
+      - name: Add the preview
+        run: bash .github/pages-site.sh _site
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
 
   deploy:
     needs: pack

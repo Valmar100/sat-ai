@@ -1,0 +1,58 @@
+# Republishes the GitHub Pages site when the preview (site/) or the demo video changes, reusing the
+# packed street tiles from the "streets" release, so no tiles are rebuilt.
+name: Preview site
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['site/**', 'server/public/demo.mp4', 'server/public/demo-poster.jpg', '.github/pages-site.sh', '.github/workflows/pages.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: street-tiles   # never overlaps a tile build, which publishes the same site
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.tiles.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tiles
+        name: Street tiles from the "streets" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p _site
+          if gh release download streets -p streets.tar; then
+            tar -C _site -xf streets.tar && rm streets.tar
+            echo ready=true >> "$GITHUB_OUTPUT"
+          else
+            echo 'No "streets" release yet: run the Street tiles workflow first.' | tee -a "$GITHUB_STEP_SUMMARY"
+            echo ready=false >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.tiles.outputs.ready == 'true'
+        name: Add the preview
+        run: bash .github/pages-site.sh _site
+      - if: steps.tiles.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: pack
+    if: needs.pack.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
