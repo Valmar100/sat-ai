@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 8   # gentle on census.gov, which throttles busy clients
       matrix:
         state: ${{ fromJSON(needs.plan.outputs.states) }}
     steps:

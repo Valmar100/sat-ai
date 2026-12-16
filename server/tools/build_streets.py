@@ -161,21 +161,26 @@ def fetch(url, dest, download, optional=False):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     print('  downloading', url, flush=True)
     req = urllib.request.Request(url, headers={'User-Agent': 'SAT.ai basemap builder (https://github.com/Valmar100/sat-ai)'})
-    for attempt in range(6):
+    for attempt in range(8):
         try:
             with urllib.request.urlopen(req, timeout=300) as r, open(dest + '.part', 'wb') as f:
                 while True:
                     b = r.read(1 << 20)
                     if not b: break
                     f.write(b)
+            if dest.endswith('.zip') and not zipfile.is_zipfile(dest + '.part'):
+                # When busy, census.gov can answer with a web page instead of the file.
+                with open(dest + '.part', 'rb') as f: head = f.read(120)
+                os.remove(dest + '.part')
+                raise ConnectionError(f'got a web page, not a zip file ({head[:60]!r})')
             break
         except urllib.error.HTTPError as e:
             if e.code == 404 and optional: print(f'  (not published: {os.path.basename(dest)})'); return None
-            if attempt == 5 or e.code == 404: raise
-            print(f'  retry {attempt + 1} after HTTP {e.code}', flush=True); time.sleep(10 * 2 ** attempt)
+            if attempt == 7 or e.code == 404: raise
+            print(f'  retry {attempt + 1} after HTTP {e.code}', flush=True); time.sleep(min(300, 15 * 2 ** attempt))
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
-            if attempt == 5: raise
-            print(f'  retry {attempt + 1} after {e}', flush=True); time.sleep(10 * 2 ** attempt)
+            if attempt == 7: raise
+            print(f'  retry {attempt + 1} after {e}', flush=True); time.sleep(min(300, 15 * 2 ** attempt))
     os.replace(dest + '.part', dest)
     return dest
 
