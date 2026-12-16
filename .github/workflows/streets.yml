@@ -15,7 +15,7 @@ on:
         default: '2024'
   push:
     branches: [main]
-    paths: ['.github/workflows/streets.yml']
+    paths: ['.github/workflows/streets.yml', 'server/tools/build_streets.py', 'server/tools/pack_streets.py']
 
 permissions:
   contents: read
@@ -60,7 +60,7 @@ jobs:
         run: python3 server/tools/build_streets.py --states "${{ matrix.state }}" --year "${{ github.event.inputs.year || '2024' }}" --raw raw --out out
       - name: Bundle tiles
         run: |
-          tar -C out -cf "tiles-${{ matrix.state }}.tar" 12
+          tar -C out -cf "tiles-${{ matrix.state }}.tar" 12 $(cd out && ls skipped-*.txt 2>/dev/null)
           du -sh out "tiles-${{ matrix.state }}.tar"
       - uses: actions/upload-artifact@v4
         with:
@@ -88,7 +88,11 @@ jobs:
           for t in parts/tiles-*/tiles-*.tar; do d="built/$(basename "$t" .tar)"; mkdir -p "$d"; tar -C "$d" -xf "$t"; rm "$t"; done
           du -sh built
       - name: Merge and gzip
-        run: python3 server/tools/pack_streets.py --gzip --out site/streets built/*
+        run: |
+          python3 server/tools/pack_streets.py --gzip --out site/streets built/* | tee pack.log
+          { echo '### Street tiles'; echo; tail -1 pack.log; echo
+            if ls built/*/skipped-*.txt >/dev/null 2>&1; then echo "Counties census.gov would not send (no street detail there yet): $(cat built/*/skipped-*.txt | tr '\n' ' ')"; else echo 'Every county built.'; fi
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Site page
         run: |
           cat > site/index.html <<'HTML'

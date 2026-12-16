@@ -153,15 +153,45 @@ class Tiles:
             with open(path, 'w') as f: json.dump(data, f, separators=(',', ':'))
         n = len(self.t); self.t.clear(); return n
 
-def fetch(url, dest, download, optional=False):
+class Rejected(Exception): pass
+
+def fetch(url, dest, download, optional=False, alternates=()):
+    """Download url to dest (kept for re-runs). census.gov's firewall refuses a few files outright
+    ("Request Rejected", the same every time); then the alternates are tried in order: the same file
+    on ftp2.census.gov, then the same county from a neighbouring year's release."""
     if os.path.exists(dest): return dest
     if not download:
         if optional: print(f'  (no {os.path.basename(dest)}: skipping that layer)'); return None
         raise SystemExit(f'missing {dest} (run without --no-download, or download {url})')
     os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tried = []
+    for u in [url, *alternates]:
+        try:
+            get(u, dest)
+            if u != url: print(f'  used {u}', flush=True)
+            return dest
+        except Rejected as e:
+            tried.append(u); print(f'  refused: {u}', flush=True)
+        except urllib.error.HTTPError as e:
+            if e.code != 404: raise
+            tried.append(u)
+            if u == url and optional and not alternates: print(f'  (not published: {os.path.basename(dest)})'); return None
+    if optional: print(f'  (could not get {os.path.basename(dest)}: skipping that layer)'); return None
+    raise SystemExit(f'could not download {os.path.basename(dest)}; tried {tried}')
+
+def mirrors(url, year):
+    """ftp2.census.gov copy of a www2 URL, then the neighbouring years' releases of the same file."""
+    ftp = url.replace('https://www2.census.gov/', 'https://ftp2.census.gov/')
+    out = [ftp]
+    for other in (int(year) + 1, int(year) - 1):
+        alt = url.replace(f'TIGER{year}', f'TIGER{other}').replace(f'tl_{year}_', f'tl_{other}_')
+        out += [alt, alt.replace('https://www2.census.gov/', 'https://ftp2.census.gov/')]
+    return out
+
+def get(url, dest):
     print('  downloading', url, flush=True)
     req = urllib.request.Request(url, headers={'User-Agent': 'SAT.ai basemap builder (https://github.com/Valmar100/sat-ai)'})
-    for attempt in range(8):
+    for attempt in range(6):
         try:
             with urllib.request.urlopen(req, timeout=300) as r, open(dest + '.part', 'wb') as f:
                 while True:
@@ -169,20 +199,18 @@ def fetch(url, dest, download, optional=False):
                     if not b: break
                     f.write(b)
             if dest.endswith('.zip') and not zipfile.is_zipfile(dest + '.part'):
-                # When busy, census.gov can answer with a web page instead of the file.
-                with open(dest + '.part', 'rb') as f: head = f.read(120)
+                with open(dest + '.part', 'rb') as f: head = f.read(200)
                 os.remove(dest + '.part')
-                raise ConnectionError(f'got a web page, not a zip file ({head[:60]!r})')
-            break
+                if b'Request Rejected' in head: raise Rejected(url)
+                raise ConnectionError(f'got a web page, not a zip file ({head[:60]!r})')   # busy: try again
+            os.replace(dest + '.part', dest)
+            return
         except urllib.error.HTTPError as e:
-            if e.code == 404 and optional: print(f'  (not published: {os.path.basename(dest)})'); return None
-            if attempt == 7 or e.code == 404: raise
+            if e.code == 404 or attempt == 5: raise
             print(f'  retry {attempt + 1} after HTTP {e.code}', flush=True); time.sleep(min(300, 15 * 2 ** attempt))
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
-            if attempt == 7: raise
+            if attempt == 5: raise
             print(f'  retry {attempt + 1} after {e}', flush=True); time.sleep(min(300, 15 * 2 ** attempt))
-    os.replace(dest + '.part', dest)
-    return dest
 
 def county_codes(year, fips, raw, download):
     listing = os.path.join(raw, f'roads-listing-{year}.html')
@@ -212,12 +240,18 @@ def build_tiger(args):
     all_land = [g for gs in land.values() for g in gs]
     tiles = Tiles(); covered = {}   # county -> bounds of its roads, used when the county outline is missing
     seen = set()                    # TIGER LINEARIDs already drawn: roads on a county line are in both counties' files
+    skipped = []                    # counties whose files could not be downloaded at all
     for st in states:
         fips = STATES[st]
         codes = [c for c in county_codes(y, fips, raw, args.download) if not only or c in only]
         print(f'{st}: {len(codes)} counties', flush=True)
         for c in codes:
-            roads = fetch(f'{TIGER}/TIGER{y}/ROADS/tl_{y}_{c}_roads.zip', os.path.join(raw, st, f'tl_{y}_{c}_roads.zip'), args.download)
+            u = f'{TIGER}/TIGER{y}/ROADS/tl_{y}_{c}_roads.zip'
+            try:
+                roads = fetch(u, os.path.join(raw, st, f'tl_{y}_{c}_roads.zip'), args.download, alternates=mirrors(u, y))
+            except SystemExit as e:
+                if not args.download: raise
+                print(f'  WARNING: skipping county {c}: {e}', flush=True); skipped.append(c); continue
             # Census roads come block by block; joining each street's pieces gives the map room for names.
             n = 0; groups = defaultdict(list)
             for rec, g in shapes(roads):
@@ -233,11 +267,13 @@ def build_tiger(args):
                 n += 1
             for (cls, name), ls in groups.items():
                 for l in (parts(linemerge(ls), 'LineString') if name else ls): tiles.add_line(l, cls, name)
-            water = fetch(f'{TIGER}/TIGER{y}/AREAWATER/tl_{y}_{c}_areawater.zip', os.path.join(raw, st, f'tl_{y}_{c}_areawater.zip'), args.download, optional=True)
+            u = f'{TIGER}/TIGER{y}/AREAWATER/tl_{y}_{c}_areawater.zip'
+            water = fetch(u, os.path.join(raw, st, f'tl_{y}_{c}_areawater.zip'), args.download, optional=True, alternates=mirrors(u, y))
             for rec, g in shapes(water) if water else []:
                 if g.area > 2e-8: tiles.add_area(g, 'water')
             print(f'  {c}: {n} roads, {tiles.flush(credit)} tiles', flush=True)   # flushed per county to keep memory low
-        lm = fetch(f'{TIGER}/TIGER{y}/AREALM/tl_{y}_{fips}_arealm.zip', os.path.join(raw, st, f'tl_{y}_{fips}_arealm.zip'), args.download, optional=True)
+        u = f'{TIGER}/TIGER{y}/AREALM/tl_{y}_{fips}_arealm.zip'
+        lm = fetch(u, os.path.join(raw, st, f'tl_{y}_{fips}_arealm.zip'), args.download, optional=True, alternates=mirrors(u, y))
         area = [g for c in codes for g in land.get(c, [])] or [box(*covered[c]) for c in codes if c in covered]
         for rec, g in shapes(lm) if lm else []:
             kind = landmark_kind(rec.get('MTFCC', ''))
@@ -255,6 +291,9 @@ def build_tiger(args):
                 if g.intersects(reach): tiles.add_area(g, 'land', tol=0.00003, only=built)
             tiles.has_land |= built
         print(f'  wrote {tiles.flush(credit)} tiles', flush=True)
+    if skipped:
+        with open(os.path.join(OUT, f'skipped-{"-".join(states) if len(states) < 4 else "all"}.txt'), 'w') as f: f.write('\n'.join(skipped) + '\n')
+        print(f'WARNING: {len(skipped)} counties skipped: {", ".join(skipped)}', flush=True)
 
 def build_city(spec_path):
     """A city's own street file, e.g. City of Chicago street centerlines (see tools/city-chicago.json)."""
