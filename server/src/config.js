@@ -56,7 +56,9 @@ export const config = {
   mapStart: (env.MAP_START || '39.5,-98.35,4').split(',').map(Number),
   // Street tiles for the drawn map (tools/build_streets.py). A full US build is a few GB, so it can
   // live on a CDN or bucket: set BASEMAP_STREETS_URL to its base address (with CORS allowed).
-  streetsUrl: (env.BASEMAP_STREETS_URL || '/basemap/streets').replace(/\/$/, ''),
+  // Default: the nationwide set the "Street tiles (whole country)" workflow publishes on GitHub Pages.
+  // BASEMAP_STREETS_URL=/basemap/streets uses the small set in this repo (Philadelphia and Chicago).
+  streetsUrl: (env.BASEMAP_STREETS_URL || 'https://valmar100.github.io/sat-ai/streets').replace(/\/$/, ''),
   rateLimit: env.RATE_LIMIT !== 'off',
   demo: env.NODE_ENV !== 'production',
 };

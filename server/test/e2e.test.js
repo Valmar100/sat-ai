@@ -512,7 +512,9 @@ test('drawn map: national data and street tiles are served, cached and well form
   assert.ok(t.roads.every(([cls, i, e]) => cls >= 1 && cls <= 5 && i < t.names.length && e.length % 2 === 0));
   let x = 0; let y = 0;
   for (const [, , e] of t.roads.slice(0, 50)) { x = 0; y = 0; for (let i = 0; i < e.length; i += 2) { x += e[i]; y += e[i + 1]; assert.ok(x / 1e5 > -87.75 && x / 1e5 < -87.5 && y / 1e5 > 41.8 && y / 1e5 < 41.95); } }
-  assert.equal((await call('GET', '/api/meta')).data.map.streetsUrl, '/basemap/streets');
+  assert.equal((await call('GET', '/api/meta')).data.map.streetsUrl, 'https://valmar100.github.io/sat-ai/streets', 'nationwide tiles on GitHub Pages by default');
+  const csp = (await fetch(`${base}/`)).headers.get('content-security-policy');
+  assert.match(csp, /connect-src[^;]*https:\/\/valmar100\.github\.io/, 'the tile host is allowed by the security policy');
   const { securityPolicy } = await import('../src/mapproviders.js');
   assert.match(securityPolicy('drawn', 'n', ['https://tiles.example.org']), /connect-src 'self' https:\/\/tiles\.example\.org;/, 'a CDN for street tiles is allowed');
 });
