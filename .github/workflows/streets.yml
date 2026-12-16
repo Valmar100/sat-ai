@@ -119,6 +119,7 @@ jobs:
 
   deploy:
     needs: pack
+    if: ${{ !cancelled() && needs.pack.result == 'success' }}   # also when the state builds were reused (skipped)
     runs-on: ubuntu-latest
     permissions:
       pages: write
