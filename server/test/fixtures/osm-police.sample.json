@@ -1,0 +1,16 @@
+{
+  "version": 0.6,
+  "note": "Test fixture in Overpass API format. Names and coordinates are real places; every email is a fake example.test address.",
+  "elements": [
+    { "type": "node", "id": 1001, "lat": 43.6187, "lon": -116.2146, "tags": { "amenity": "police", "name": "Boise Police Department", "email": "records@boise-pd.example.test", "phone": "+1 208 555 0100", "addr:city": "Boise", "addr:state": "ID" } },
+    { "type": "node", "id": 1002, "lat": 43.6060, "lon": -116.2880, "tags": { "amenity": "police", "name": "Boise Police Department West Precinct", "contact:email": "west@boise-pd.example.test" } },
+    { "type": "way", "id": 1003, "center": { "lat": 43.6010, "lon": -116.2830 }, "tags": { "amenity": "police", "name": "Ada County Sheriff's Office", "email": "mailto:info@adasheriff.example.test" } },
+    { "type": "node", "id": 1004, "lat": 43.6100, "lon": -116.2500, "tags": { "amenity": "police", "name": "Idaho State Police District 3", "email": "d3@isp.example.test" } },
+    { "type": "node", "id": 1005, "lat": 43.6200, "lon": -116.2000, "tags": { "amenity": "police", "name": "Police Station", "addr:city": "Boise", "email": "station@example.test" } },
+    { "type": "node", "id": 1006, "lat": 43.6150, "lon": -116.2100, "tags": { "amenity": "police", "name": "Boise Police Records", "email": "noreply@boise-pd.example.test" } },
+    { "type": "node", "id": 1007, "lat": 30.3094, "lon": -104.0206, "tags": { "amenity": "police", "name": "Marfa Police Department", "email": "pd@marfa.example.test" } },
+    { "type": "node", "id": 1008, "lat": 43.6532, "lon": -79.3832, "tags": { "amenity": "police", "name": "Toronto Police Service", "email": "info@tps.example.test" } },
+    { "type": "node", "id": 1009, "lat": 43.6166, "lon": -116.2009, "tags": { "amenity": "police", "name": "Boise State University Department of Public Safety", "email": "dps@bsu.example.test" } },
+    { "type": "node", "id": 1010, "lat": 43.6187, "lon": -116.2146, "tags": { "amenity": "police", "name": "Meridian Police Department", "email": "pd@meridian.example.test" } }
+  ]
+}

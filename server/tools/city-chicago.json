@@ -1,0 +1,11 @@
+{
+  "about": "City of Chicago street centerlines (MIT, github.com/Chicago/osd-street-center-line). Put Transportation.geojson and geo-maps earth-lakes-10m.geo.json next to this file, then: python3 tools/build_streets.py --city tools/city-chicago.json",
+  "streets": "Transportation.geojson",
+  "class_field": "CLASS",
+  "class_map": { "1": 1, "2": 2, "3": 3, "4": 4, "5": 4, "E": 4, "S": 4, "9": 5 },
+  "river_classes": ["RIV"],
+  "name_fields": ["PRE_DIR", "STREET_NAM", "STREET_TYP"],
+  "water": ["earth-lakes-10m.geo.json"],
+  "bounds": [-88.05, 41.55, -87.35, 42.15],
+  "credit": "City of Chicago (MIT); water © OpenStreetMap contributors"
+}

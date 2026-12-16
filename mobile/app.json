@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "SAT.ai",
+    "slug": "sat-ai",
+    "scheme": "satai",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "ios": {
+      "bundleIdentifier": "com.example.satai",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.example.satai",
+      "permissions": ["CAMERA", "ACCESS_FINE_LOCATION"]
+    },
+    "plugins": [
+      ["expo-image-picker", {
+        "photosPermission": "SAT.ai uses your photos so you can attach pictures of the problem you are reporting.",
+        "cameraPermission": "SAT.ai uses your camera so you can photograph or film the problem you are reporting."
+      }],
+      ["expo-location", {
+        "locationWhenInUsePermission": "SAT.ai uses your location to send your report to the right local office."
+      }]
+    ]
+  }
+}

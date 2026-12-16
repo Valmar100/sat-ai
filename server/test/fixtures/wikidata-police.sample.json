@@ -1,0 +1,9 @@
+{
+  "head": { "vars": ["item", "itemLabel", "email", "coord", "website"] },
+  "note": "Test fixture in Wikidata SPARQL JSON format. Item ids are made up (Q9990xx); every email is a fake example.test address.",
+  "results": { "bindings": [
+    { "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q999001" }, "itemLabel": { "type": "literal", "value": "Presidio County Sheriff's Office" }, "email": { "type": "uri", "value": "mailto:sheriff@presidio.example.test" }, "coord": { "type": "literal", "value": "Point(-104.0215 30.3105)" } },
+    { "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q999002" }, "itemLabel": { "type": "literal", "value": "Boise Police Department" }, "email": { "type": "uri", "value": "mailto:chief@boise-pd.example.test" }, "coord": { "type": "literal", "value": "Point(-116.2146 43.6187)" }, "website": { "type": "uri", "value": "https://example.test/boise-pd" } },
+    { "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q999003" }, "itemLabel": { "type": "literal", "value": "Hancock County Sheriff's Office" }, "email": { "type": "uri", "value": "mailto:not-an-email" }, "coord": { "type": "literal", "value": "Point(-68.42 44.54)" } }
+  ] }
+}
