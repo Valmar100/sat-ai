@@ -157,8 +157,8 @@ class Rejected(Exception): pass
 
 def fetch(url, dest, download, optional=False, alternates=()):
     """Download url to dest (kept for re-runs). census.gov's firewall refuses a few files outright
-    ("Request Rejected", the same every time); then the alternates are tried in order: the same file
-    on ftp2.census.gov, then the same county from a neighbouring year's release."""
+    ("Request Rejected", the same every time); then the alternates are tried in order: the same
+    county from a neighbouring year's release."""
     if os.path.exists(dest): return dest
     if not download:
         if optional: print(f'  (no {os.path.basename(dest)}: skipping that layer)'); return None
@@ -171,7 +171,7 @@ def fetch(url, dest, download, optional=False, alternates=()):
             if u != url: print(f'  used {u}', flush=True)
             return dest
         except Rejected as e:
-            tried.append(u); print(f'  refused: {u}', flush=True)
+            tried.append(u); print(f'  refused: {e}', flush=True)
         except urllib.error.HTTPError as e:
             if e.code != 404: raise
             tried.append(u)
@@ -180,13 +180,8 @@ def fetch(url, dest, download, optional=False, alternates=()):
     raise SystemExit(f'could not download {os.path.basename(dest)}; tried {tried}')
 
 def mirrors(url, year):
-    """ftp2.census.gov copy of a www2 URL, then the neighbouring years' releases of the same file."""
-    ftp = url.replace('https://www2.census.gov/', 'https://ftp2.census.gov/')
-    out = [ftp]
-    for other in (int(year) + 1, int(year) - 1):
-        alt = url.replace(f'TIGER{year}', f'TIGER{other}').replace(f'tl_{year}_', f'tl_{other}_')
-        out += [alt, alt.replace('https://www2.census.gov/', 'https://ftp2.census.gov/')]
-    return out
+    """The same file from the neighbouring years' releases (the firewall refuses particular files)."""
+    return [url.replace(f'TIGER{year}', f'TIGER{o}').replace(f'tl_{year}_', f'tl_{o}_') for o in (int(year) + 1, int(year) - 1, int(year) - 2)]
 
 def get(url, dest):
     print('  downloading', url, flush=True)
@@ -201,8 +196,7 @@ def get(url, dest):
             if dest.endswith('.zip') and not zipfile.is_zipfile(dest + '.part'):
                 with open(dest + '.part', 'rb') as f: head = f.read(200)
                 os.remove(dest + '.part')
-                if b'Request Rejected' in head: raise Rejected(url)
-                raise ConnectionError(f'got a web page, not a zip file ({head[:60]!r})')   # busy: try again
+                raise Rejected(f'{url}: got a web page, not a zip file ({head[:60]!r})')   # e.g. "Request Rejected"
             os.replace(dest + '.part', dest)
             return
         except urllib.error.HTTPError as e:
