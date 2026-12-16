@@ -2,6 +2,7 @@
   "name": "sat-ai-server",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "SAT.ai B2G platform: AI-triaged civic reports, local-vendor bidding, 1% commission ledger",
   "scripts": {
