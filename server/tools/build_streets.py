@@ -21,9 +21,12 @@ Usage:
 City street files can be added too (they replace nothing; tiles merge):
   python3 tools/build_streets.py --city chicago.json         # see tools/city-chicago.json for the format
 
+Whole country on GitHub Actions: .github/workflows/streets.yml builds each state in parallel, then
+tools/pack_streets.py merges and gzips the tiles for hosting (see README).
+
 Needs: pip install shapely pyshp
 """
-import argparse, json, math, os, re, sys, urllib.request, zipfile
+import argparse, json, math, os, re, sys, time, urllib.error, urllib.request, zipfile
 from collections import defaultdict
 import shapefile
 from shapely.geometry import shape, box, mapping
@@ -99,7 +102,10 @@ def rings(p):
 
 class Tiles:
     """Collects features per tile in memory; flush() merges them into the tile files on disk."""
-    def __init__(self): self.t = defaultdict(lambda: {'names': {}, 'roads': [], 'water': [], 'parks': [], 'land': [], 'rivers': []})
+    def __init__(self):
+        self.t = defaultdict(lambda: {'names': {}, 'roads': [], 'water': [], 'parks': [], 'land': [], 'rivers': []})
+        self.written = set()     # every tile flushed so far in this run
+        self.has_land = set()    # tiles whose file already holds the shoreline outline
 
     def add_line(self, g, cls, name, layer='roads'):
         for (x, y) in tiles_for(g.bounds):
@@ -141,6 +147,8 @@ class Tiles:
                     if data.get(k): old[k] = old.get(k, []) + data[k]
                 old['credits'] = sorted(set(old.get('credits', [])) | {credit})
                 data = old
+            if data.get('land'): self.has_land.add((x, y))
+            self.written.add((x, y))
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, 'w') as f: json.dump(data, f, separators=(',', ':'))
         n = len(self.t); self.t.clear(); return n
@@ -152,11 +160,22 @@ def fetch(url, dest, download, optional=False):
         raise SystemExit(f'missing {dest} (run without --no-download, or download {url})')
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     print('  downloading', url, flush=True)
-    with urllib.request.urlopen(url, timeout=300) as r, open(dest + '.part', 'wb') as f:
-        while True:
-            b = r.read(1 << 20)
-            if not b: break
-            f.write(b)
+    req = urllib.request.Request(url, headers={'User-Agent': 'SAT.ai basemap builder (https://github.com/Valmar100/sat-ai)'})
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r, open(dest + '.part', 'wb') as f:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b: break
+                    f.write(b)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and optional: print(f'  (not published: {os.path.basename(dest)})'); return None
+            if attempt == 5 or e.code == 404: raise
+            print(f'  retry {attempt + 1} after HTTP {e.code}', flush=True); time.sleep(10 * 2 ** attempt)
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            if attempt == 5: raise
+            print(f'  retry {attempt + 1} after {e}', flush=True); time.sleep(10 * 2 ** attempt)
     os.replace(dest + '.part', dest)
     return dest
 
@@ -187,6 +206,7 @@ def build_tiger(args):
         land[rec['STATEFP'] + rec['COUNTYFP']].append(g)
     all_land = [g for gs in land.values() for g in gs]
     tiles = Tiles(); covered = {}   # county -> bounds of its roads, used when the county outline is missing
+    seen = set()                    # TIGER LINEARIDs already drawn: roads on a county line are in both counties' files
     for st in states:
         fips = STATES[st]
         codes = [c for c in county_codes(y, fips, raw, args.download) if not only or c in only]
@@ -200,6 +220,10 @@ def build_tiger(args):
                 covered[c] = b if not cb else (min(cb[0], b[0]), min(cb[1], b[1]), max(cb[2], b[2]), max(cb[3], b[3]))
                 cls = tiger_class(rec.get('MTFCC', ''), rec.get('RTTYP', ''))
                 if cls is None: continue
+                lid = rec.get('LINEARID')
+                if lid:
+                    if lid in seen: continue
+                    seen.add(lid)
                 groups[(cls, nice_name(rec.get('FULLNAME')))] += parts(g, 'LineString')
                 n += 1
             for (cls, name), ls in groups.items():
@@ -207,7 +231,7 @@ def build_tiger(args):
             water = fetch(f'{TIGER}/TIGER{y}/AREAWATER/tl_{y}_{c}_areawater.zip', os.path.join(raw, st, f'tl_{y}_{c}_areawater.zip'), args.download, optional=True)
             for rec, g in shapes(water) if water else []:
                 if g.area > 2e-8: tiles.add_area(g, 'water')
-            print(f'  {c}: {n} roads', flush=True)
+            print(f'  {c}: {n} roads, {tiles.flush(credit)} tiles', flush=True)   # flushed per county to keep memory low
         lm = fetch(f'{TIGER}/TIGER{y}/AREALM/tl_{y}_{fips}_arealm.zip', os.path.join(raw, st, f'tl_{y}_{fips}_arealm.zip'), args.download, optional=True)
         area = [g for c in codes for g in land.get(c, [])] or [box(*covered[c]) for c in codes if c in covered]
         for rec, g in shapes(lm) if lm else []:
@@ -216,13 +240,15 @@ def build_tiger(args):
                 tiles.add_area(g, 'parks', kind)
         # Shoreline-accurate land for every tile built, from every county touching it (also across
         # state lines and rivers), so a neighbour's shore is never drawn as water.
-        built = set(tiles.t.keys())
+        tiles.flush(credit)
+        built = tiles.written - tiles.has_land
         if built and all_land:
             xs = [k[0] for k in built]; ys = [k[1] for k in built]
             w, _, _, n = tile_box(min(xs), min(ys)).bounds; _, s_, e, _ = tile_box(max(xs), max(ys)).bounds
             reach = box(w, s_, e, n)
             for g in all_land:
                 if g.intersects(reach): tiles.add_area(g, 'land', tol=0.00003, only=built)
+            tiles.has_land |= built
         print(f'  wrote {tiles.flush(credit)} tiles', flush=True)
 
 def build_city(spec_path):
@@ -266,16 +292,13 @@ def fix_case(s):
     return ' '.join(out)
 
 def write_index():
-    cov = set(); credits = set(); count = 0
-    zdir = os.path.join(OUT, str(Z))
-    for xd in os.listdir(zdir) if os.path.isdir(zdir) else []:
-        for fn in os.listdir(os.path.join(zdir, xd)):
-            x, y = int(xd), int(fn.split('.')[0]); count += 1
-            cov.add(f'{x >> (Z - 8)}:{y >> (Z - 8)}')
-            with open(os.path.join(zdir, xd, fn)) as f: credits |= set(json.load(f).get('credits', []))
-    with open(os.path.join(OUT, 'index.json'), 'w') as f:
-        json.dump({'z': Z, 'coverage8': sorted(cov), 'tiles': count, 'credits': sorted(credits)}, f, separators=(',', ':'))
-    print(f'index.json: {count} tiles in {len(cov)} zoom-8 areas')
+    from pack_streets import tile_files, write_index as pack_index
+    keys = []; credits = set(); size = 0
+    for x, y, p in tile_files(OUT):
+        keys.append((x, y)); size += os.path.getsize(p)
+        with open(p) as f: credits |= set(json.load(f).get('credits', []))
+    idx = pack_index(OUT, keys, credits, False, size)
+    print(f'index.json: {idx["tiles"]} tiles in {len(idx["coverage8"])} zoom-8 areas')
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

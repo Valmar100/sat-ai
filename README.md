@@ -183,7 +183,9 @@ python3 tools/build_streets.py --states all                   # every state, DC 
 
 - **What it downloads:** the Census files, to `raw/tiger` (re-runs reuse them).
 - **Size and time:** a single county takes seconds. The whole country is about 3,200 counties and takes a few hours. The download runs to several GB, and the finished tiles to roughly 2–4 GB.
-- **Hosting:** for a full build, put the tiles on a CDN or storage bucket (with CORS allowed) and set `BASEMAP_STREETS_URL` to their address. The security policy allows that host automatically.
+- **Whole country, built and hosted for you:** the GitHub workflow `.github/workflows/streets.yml` downloads the Census files on GitHub's build machines and builds each state in its own job, in parallel. Then `tools/pack_streets.py` merges the states (tiles on a state line are joined), gzips every tile and publishes the set on GitHub Pages, which serves it from a CDN. Run it from the repository's **Actions** tab ("Street tiles (whole country)"); you can also enter a list of states. Then set `BASEMAP_STREETS_URL=https://valmar100.github.io/sat-ai/streets`.
+- **Other hosting:** any static host or bucket with CORS allowed works: copy the packed folder and set `BASEMAP_STREETS_URL` to its address. The security policy allows that host automatically. Packed tiles are stored gzip-compressed (`*.json.gz`) and the browser unpacks them itself, so the host needs no special settings.
+- **Tile list:** `index.json` records which tiles exist (a small mask per zoom-8 area), so the map never requests a tile that isn't there.
 - **City data:** a city's own street file can be added the same way. `tools/city-chicago.json` builds Chicago from the city's MIT-licensed centerlines. This repo ships street tiles for Philadelphia (Census) and Chicago (city data).
 - **Sources and licenses:** listed in `public/basemap/SOURCES.md`.
 

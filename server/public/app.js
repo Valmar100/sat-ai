@@ -474,7 +474,7 @@ function prepareBasemap(nat, index) {
     nat.states.forEach((a) => idx.add(withBox({ kind: 'state' }, [decodePath(a, s)])));
     bm.nat = idx;
   }
-  if (index) bm.coverage = new Set(index.coverage8);
+  if (index) { bm.coverage = new Set(index.coverage8); bm.tiles8 = index.tiles8 || null; bm.gzip = !!index.gzip; }
   return bm;
 }
 let basemapLoading = null;
@@ -491,12 +491,30 @@ const streetCache = new Map();
 function streetTile(bm, x, y) {
   const key = `${x}/${y}`;
   if (streetCache.has(key)) { const v = streetCache.get(key); streetCache.delete(key); streetCache.set(key, v); return v; }
-  if (!bm.coverage?.has(`${x >> (STREET_Z - 8)}:${y >> (STREET_Z - 8)}`)) return null;
-  const p = fetch(`${STREETS_URL()}/${STREET_Z}/${x}/${y}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+  if (!hasStreetTile(bm, x, y)) return null;
+  const p = fetch(`${STREETS_URL()}/${STREET_Z}/${x}/${y}.json${bm.gzip ? '.gz' : ''}`).then((r) => (r.ok ? readTileJson(r) : null)).catch(() => null)
     .then((d) => { const t = d && decodeStreetTile(d, x, y); streetCache.set(key, t); return t; });
   streetCache.set(key, p);
   while (streetCache.size > 400) streetCache.delete(streetCache.keys().next().value);
   return p;
+}
+// index.json lists the tiles that exist: a 256-bit mask (64 hex digits) per zoom-8 area.
+function hasStreetTile(bm, x, y) {
+  const cell = `${x >> (STREET_Z - 8)}:${y >> (STREET_Z - 8)}`;
+  if (!bm.coverage?.has(cell)) return false;
+  const m = bm.tiles8?.[cell];
+  if (!m) return true;
+  const i = (y & 15) * 16 + (x & 15);
+  return ((parseInt(m[i >> 2], 16) >> (i & 3)) & 1) === 1;
+}
+// Hosted tiles are stored gzip-compressed (*.json.gz). Hosts that already decoded them send plain JSON.
+async function readTileJson(r) {
+  const buf = new Uint8Array(await r.arrayBuffer());
+  if (buf[0] === 0x1f && buf[1] === 0x8b) {
+    const plain = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(plain).json();
+  }
+  return JSON.parse(new TextDecoder().decode(buf));
 }
 function decodeStreetTile(d, x, y) {
   const s = d.scale; const n = 2 ** STREET_Z;

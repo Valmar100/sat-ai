@@ -532,6 +532,26 @@ test('street tiles from Census TIGER/Line: the builder reads TIGER files into ti
   assert.deepEqual(tile.credits, ['US Census Bureau TIGER/Line']);
   const index = JSON.parse(fs.readFileSync(path.join(out, 'index.json'), 'utf8'));
   assert.deepEqual(index.coverage8, ['65:95']);
+  const bit = (m, x, y) => { const i = (y & 15) * 16 + (x & 15); return (parseInt(m[i >> 2], 16) >> (i & 3)) & 1; };
+  assert.equal(bit(index.tiles8['65:95'], 1051, 1522), 1, 'index lists the tile that exists');
+  assert.equal(index.tiles, Object.values(index.tiles8).reduce((n, m) => n + [...m].reduce((k, h) => k + parseInt(h, 16).toString(2).replace(/0/g, '').length, 0), 0), 'mask bits match the tile count');
+  const roads = tile.roads.length;
+  const named = (n) => tile.roads.filter(([, i]) => tile.names[i] === n).length;
+  assert.equal(named('County Line Rd'), 1, 'a road listed in both counties is drawn once');
+  assert.equal(named('Test Neighbor St'), 1, "the neighbouring county's own roads are read too");
+
+  // Packing for a CDN: two state builds that share a tile merge into one gzip tile.
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), 'sat-site-'));
+  const p = spawnSync('python3', ['tools/pack_streets.py', '--gzip', '--out', site, out, out], { encoding: 'utf8' });
+  assert.equal(p.status, 0, p.stderr);
+  const zlib = await import('node:zlib');
+  const packed = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(site, '12', '1051', '1522.json.gz'))).toString());
+  assert.equal(packed.roads.length, roads * 2, 'roads from both builds');
+  assert.equal(packed.land.length, tile.land.length, 'shoreline outline kept once');
+  assert.ok(packed.roads.every(([, i]) => typeof packed.names[i] === 'string'), 'name indexes still point at names');
+  const pidx = JSON.parse(fs.readFileSync(path.join(site, 'index.json'), 'utf8'));
+  assert.equal(pidx.gzip, true);
+  assert.equal(pidx.tiles, index.tiles);
 });
 
 test('map providers: choosing one, Apple tokens, and each security policy', async () => {
