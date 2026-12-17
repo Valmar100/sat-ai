@@ -68,6 +68,8 @@ main:focus { outline: none; }
 .top nav a:hover { border-bottom-color: var(--yellow-soft); }
 .top nav a[aria-current='page'] { border-bottom-color: var(--yellow); }
 .top .who { display: flex; align-items: center; gap: 10px; font-size: .95rem; }
+/* On narrow screens the signed-in name goes on its own line, so it never squeezes the menu. */
+@media (max-width: 760px) { .top nav, .top .who { flex: 1 1 100%; } }
 .top .who .linkbtn { color: #fff; }
 
 .linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--link); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
@@ -93,7 +95,7 @@ fieldset { border: 0; padding: 0; margin: 0 0 18px; }
 .inline > input, .inline > select { width: auto; flex: 1 1 140px; }
 
 /* Layout */
-.page { padding: 36px 0 64px; }
+.page { padding-top: 36px; padding-bottom: 64px; }   /* keeps .shell's side margins */
 .split { display: grid; grid-template-columns: 5fr 6fr; gap: 44px; align-items: start; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: start; }
 .stack > * + * { margin-top: 28px; }
@@ -1117,7 +1119,10 @@ const STATUS_LABELS = {
   funded: 'Funds secured, work underway', work_submitted: 'Work done, awaiting approval', paid: 'Complete, contractor paid',
   forwarded: 'With the responsible office',
   unrouted: 'Outside covered areas',
+  duplicate: 'Linked to an earlier report', rejected: 'Closed by staff', resolved: 'Resolved',
 };
+// Every status a report can have shows in plain words; a new one without a label still reads sensibly.
+const statusLabel = (s) => STATUS_LABELS[s] || String(s || '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 const STEP_LABELS = {
   delivered: 'Evidence file sent to police',
   received: 'Report received', triaged: 'AI triage', routed: 'Sent to the right office', bidding: 'Open for contractor bids',
@@ -1372,7 +1377,7 @@ function buildTracker(code) {
   const dept = inc.department_id ? find(db.departments, inc.department_id) : null;
   const jur = inc.jurisdiction_id ? find(db.jurisdictions, inc.jurisdiction_id) : null;
   return {
-    code: inc.code, status: inc.status, status_label: STATUS_LABELS[inc.status] || inc.status, terminal,
+    code: inc.code, status: inc.status, status_label: statusLabel(inc.status), terminal,
     category: inc.category, category_label: inc.category ? CATEGORIES[inc.category].label : null, severity: inc.severity, emergency: !!inc.emergency,
     address: inc.address, jurisdiction: jur && placeLabel(jur), department: dept?.name, created_at: inc.created_at, updated_at: inc.updated_at,
     media: crimePath ? [] : mediaRows.map((m) => ({ kind: m.kind, url: m.url })), steps, events,
@@ -1570,7 +1575,7 @@ on('GET', '/api/agency/incidents', ({ query, user }) => {
   const rows = mine.filter((i) => statuses.includes(i.status)).sort((a, b) => (b.emergency - a.emergency) || (a.created_at < b.created_at ? 1 : -1)).slice(0, 200).map((i) => {
     const br = db.bidRequests.find((x) => x.incident_id === i.id);
     return { id: i.id, code: i.code, category: i.category, severity: i.severity, status: i.status, address: i.address, verify_score: i.verify_score, decision: i.decision, emergency: i.emergency, created_at: i.created_at,
-      bid_count: br ? db.bids.filter((b) => b.bid_request_id === br.id).length : 0, category_label: catLabel(i.category), status_label: STATUS_LABELS[i.status] };
+      bid_count: br ? db.bids.filter((b) => b.bid_request_id === br.id).length : 0, category_label: catLabel(i.category), status_label: statusLabel(i.status) };
   });
   const counts = {};
   for (const [k, s] of Object.entries(BUCKETS)) counts[k] = mine.filter((i) => s.includes(i.status)).length;
@@ -1582,7 +1587,7 @@ on('GET', '/api/agency/incidents/:id', ({ params, user }) => {
   const bids = br ? db.bids.filter((b) => b.bid_request_id === br.id).sort((a, b) => a.amount_cents - b.amount_cents).map((b) => { const v = find(db.vendors, b.vendor_id); return { ...b, vendor_name: v.name, rating: v.rating, completed_jobs: v.completed_jobs, license_verified: v.license_verified }; }) : [];
   const c = db.contracts.find((x) => x.incident_id === inc.id);
   return {
-    incident: { ...inc, triage_json: undefined, reporter_email: undefined, crime_json: undefined, contact_json: undefined, packet_token: undefined, category_label: catLabel(inc.category), status_label: STATUS_LABELS[inc.status] },
+    incident: { ...inc, triage_json: undefined, reporter_email: undefined, crime_json: undefined, contact_json: undefined, packet_token: undefined, category_label: catLabel(inc.category), status_label: statusLabel(inc.status) },
     analysis: inc.triage_json, media: db.media.filter((m) => m.incident_id === inc.id).map((m) => ({ kind: m.kind, url: m.url })),
     events: db.events.filter((e) => e.incident_id === inc.id).map((e) => ({ type: e.type, message: e.message, at: e.created_at })),
     bid_request: br, bids, contract: c ? { ...c, vendor_name: find(db.vendors, c.vendor_id).name } : null,
@@ -2535,7 +2540,7 @@ function drawRoadNames(ctx, groups, z, S, ox, oy, pal) {
       if (!f.name || done.has(f.name)) continue;
       // Numbered routes get a small shield, like Google: interstates blue, US routes white, state and
       // county routes white ovals. Each shield once per tile, upright, on the road.
-      const route = /^(I-|US Hwy |State (?:Rte|Hwy|Rd) |Co(?:unty)? (?:Rd|Hwy) )(\w+)$/.exec(f.name);
+      const route = /^(I- ?|US Hwy |State (?:Rte|Hwy|Rd) |Co(?:unty)? (?:Rd|Hwy) )(\w+(?:-\w+)?)$/.exec(f.name);   // includes Hawaii's I-H-1
       if (route) {
         if (z < 13) continue;
         const run = longestRun(f.paths[0], S, ox, oy, 30);
@@ -2546,7 +2551,7 @@ function drawRoadNames(ctx, groups, z, S, ox, oy, pal) {
         if (cx - bw < 1 || cx + bw > 255 || cy - bh < 1 || cy + bh > 255) { ctx.font = `500 ${size}px Roboto, "Helvetica Neue", Arial, sans-serif`; continue; }
         if (placed.some((b) => Math.abs(b.x - cx) < b.w + bw + 4 && Math.abs(b.y - cy) < b.h + bh + 4)) { ctx.font = `500 ${size}px Roboto, "Helvetica Neue", Arial, sans-serif`; continue; }
         placed.push({ x: cx, y: cy, w: bw, h: bh }); done.add(f.name);
-        const kind = route[1] === 'I-' ? 'i' : route[1] === 'US Hwy ' ? 'us' : 'st';
+        const kind = route[1].startsWith('I-') ? 'i' : route[1] === 'US Hwy ' ? 'us' : 'st';
         ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(cx - bw, cy - bh, bw * 2, bh * 2, kind === 'st' ? bh : kind === 'i' ? [3, 3, bh, bh] : 3); else ctx.rect(cx - bw, cy - bh, bw * 2, bh * 2);
         ctx.fillStyle = kind === 'i' ? '#1d4fa0' : '#ffffff'; ctx.fill();
