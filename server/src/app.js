@@ -15,7 +15,7 @@ import { appleToken, mapMeta, resolveProvider, securityPolicy } from './mapprovi
 import { createGeoIndex } from './geoindex.js';
 import { loadGeodata } from './geodata.js';
 import { SIZE_LABELS, SIZE_ORDER } from './catalog.js';
-import { STATUS_LABELS, buildTracker, newCode, openBidRequest, processIncident } from './pipeline.js';
+import { STATUS_LABELS, buildTracker, newCode, openBidRequest, processIncident, statusLabel } from './pipeline.js';
 import { acceptBid, approveWork, finalizeFunding, fundContract, submitWork } from './contracts.js';
 import { verifyStripeSignature } from './payments.js';
 import { httpError } from './errors.js';
@@ -139,7 +139,7 @@ export function createApp(db) {
   const ISSUE_SQL = `SELECT i.*, d.name department, j.name jname, j.state jstate, j.kind jkind,
       (SELECT COUNT(*) FROM bids b JOIN bid_requests br ON br.id=b.bid_request_id WHERE br.incident_id=i.id) bids
     FROM incidents i LEFT JOIN departments d ON d.id=i.department_id LEFT JOIN jurisdictions j ON j.id=i.jurisdiction_id`;
-  const toFeature = (r) => issueFeature(r, { place: r.jname ? placeLabel({ name: r.jname, state: r.jstate, kind: r.jkind }) : null, department: r.department, bids: r.bids, statusLabel: STATUS_LABELS[r.status] || r.status });
+  const toFeature = (r) => issueFeature(r, { place: r.jname ? placeLabel({ name: r.jname, state: r.jstate, kind: r.jkind }) : null, department: r.department, bids: r.bids, statusLabel: statusLabel(r.status) });
 
   // Apple Maps: a fresh token for this site, signed on the server. Only exists when Apple is in use.
   app.get('/api/map/apple-token', (req, res, next) => {
@@ -375,7 +375,7 @@ export function createApp(db) {
     for (const [k, s] of Object.entries(BUCKETS)) {
       counts[k] = db.prepare(`SELECT COUNT(*) c FROM incidents WHERE jurisdiction_id=? AND status IN (${s.map(() => '?').join(',')})`).get(req.user.jurisdiction_id, ...s).c;
     }
-    res.json({ incidents: rows.map((r) => ({ ...r, category_label: r.category ? CATEGORIES[r.category].label : null, status_label: STATUS_LABELS[r.status] })), counts });
+    res.json({ incidents: rows.map((r) => ({ ...r, category_label: r.category ? CATEGORIES[r.category].label : null, status_label: statusLabel(r.status) })), counts });
   });
 
   const ownIncident = (req) => {
@@ -391,7 +391,7 @@ export function createApp(db) {
     const contract = db.prepare('SELECT c.*, v.name vendor_name FROM contracts c JOIN vendors v ON v.id=c.vendor_id WHERE c.incident_id=?').get(inc.id) || null;
     const dept = db.prepare('SELECT * FROM departments WHERE id=?').get(inc.department_id);
     res.json({
-      incident: { ...inc, category_label: inc.category ? CATEGORIES[inc.category].label : null, status_label: STATUS_LABELS[inc.status], reporter_email: undefined },
+      incident: { ...inc, category_label: inc.category ? CATEGORIES[inc.category].label : null, status_label: statusLabel(inc.status), reporter_email: undefined },
       analysis: inc.triage_json ? JSON.parse(inc.triage_json) : null,
       media: db.prepare('SELECT kind, filename FROM media WHERE incident_id=?').all(inc.id).map((m) => ({ kind: m.kind, url: `/uploads/${m.filename}` })),
       events: db.prepare('SELECT type, message, created_at at FROM incident_events WHERE incident_id=? ORDER BY id').all(inc.id),

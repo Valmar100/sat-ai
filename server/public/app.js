@@ -616,7 +616,7 @@ function drawRoadNames(ctx, groups, z, S, ox, oy, pal) {
       if (!f.name || done.has(f.name)) continue;
       // Numbered routes get a small shield, like Google: interstates blue, US routes white, state and
       // county routes white ovals. Each shield once per tile, upright, on the road.
-      const route = /^(I-|US Hwy |State (?:Rte|Hwy|Rd) |Co(?:unty)? (?:Rd|Hwy) )(\w+)$/.exec(f.name);
+      const route = /^(I- ?|US Hwy |State (?:Rte|Hwy|Rd) |Co(?:unty)? (?:Rd|Hwy) )(\w+(?:-\w+)?)$/.exec(f.name);   // includes Hawaii's I-H-1
       if (route) {
         if (z < 13) continue;
         const run = longestRun(f.paths[0], S, ox, oy, 30);
@@ -627,7 +627,7 @@ function drawRoadNames(ctx, groups, z, S, ox, oy, pal) {
         if (cx - bw < 1 || cx + bw > 255 || cy - bh < 1 || cy + bh > 255) { ctx.font = `500 ${size}px Roboto, "Helvetica Neue", Arial, sans-serif`; continue; }
         if (placed.some((b) => Math.abs(b.x - cx) < b.w + bw + 4 && Math.abs(b.y - cy) < b.h + bh + 4)) { ctx.font = `500 ${size}px Roboto, "Helvetica Neue", Arial, sans-serif`; continue; }
         placed.push({ x: cx, y: cy, w: bw, h: bh }); done.add(f.name);
-        const kind = route[1] === 'I-' ? 'i' : route[1] === 'US Hwy ' ? 'us' : 'st';
+        const kind = route[1].startsWith('I-') ? 'i' : route[1] === 'US Hwy ' ? 'us' : 'st';
         ctx.beginPath();
         if (ctx.roundRect) ctx.roundRect(cx - bw, cy - bh, bw * 2, bh * 2, kind === 'st' ? bh : kind === 'i' ? [3, 3, bh, bh] : 3); else ctx.rect(cx - bw, cy - bh, bw * 2, bh * 2);
         ctx.fillStyle = kind === 'i' ? '#1d4fa0' : '#ffffff'; ctx.fill();

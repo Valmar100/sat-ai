@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       states:
-        description: 'Comma-separated postal codes (for example PA,NJ), or "all"'
+        description: '"all" builds and publishes the whole country; a list (for example PA,NJ) builds only those states as a test download and publishes nothing'
         default: all
       year:
         description: TIGER/Line year
@@ -34,11 +34,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       states: ${{ steps.s.outputs.states }}
+      full: ${{ steps.s.outputs.full }}
     steps:
       - id: s
         env:
           STATES: ${{ github.event.inputs.states || 'all' }}
         run: |
+          if [ "$STATES" = all ]; then echo full=true >> "$GITHUB_OUTPUT"; else echo full=false >> "$GITHUB_OUTPUT"; fi
           if [ "$STATES" = all ]; then
             STATES=AL,AK,AZ,AR,CA,CO,CT,DE,DC,FL,GA,HI,ID,IL,IN,IA,KS,KY,LA,ME,MD,MA,MI,MN,MS,MO,MT,NE,NV,NH,NJ,NM,NY,NC,ND,OH,OK,OR,PA,RI,SC,SD,TN,TX,UT,VT,VA,WA,WV,WI,WY,PR
           fi
@@ -55,10 +57,10 @@ jobs:
       matrix:
         state: ${{ fromJSON(needs.plan.outputs.states) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: server/tools
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install shapely pyshp
@@ -68,7 +70,7 @@ jobs:
         run: |
           tar -C out -cf "tiles-${{ matrix.state }}.tar" 12 $(cd out && ls skipped-*.txt 2>/dev/null)
           du -sh out "tiles-${{ matrix.state }}.tar"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tiles-${{ matrix.state }}
           path: tiles-${{ matrix.state }}.tar
@@ -83,11 +85,11 @@ jobs:
       contents: write   # the "streets" release
       actions: read     # state builds from an earlier run
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: tiles-*
           path: parts
@@ -95,7 +97,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: Unpack
         run: |
-          for t in parts/tiles-*/tiles-*.tar; do d="built/$(basename "$t" .tar)"; mkdir -p "$d"; tar -C "$d" -xf "$t"; rm "$t"; done
+          find parts -name 'tiles-*.tar' | while read -r t; do d="built/$(basename "$t" .tar)"; mkdir -p "$d"; tar -C "$d" -xf "$t"; rm "$t"; done
+          test -n "$(ls built)" || { echo 'No state builds found'; exit 1; }
           du -sh built
       - name: Merge and gzip
         run: |
@@ -103,7 +106,17 @@ jobs:
           { echo '### Street tiles'; echo; tail -1 pack.log; echo
             if ls built/*/skipped-*.txt >/dev/null 2>&1; then echo "Counties census.gov would not send (no street detail there yet): $(cat built/*/skipped-*.txt | tr '\n' ' ')"; else echo 'Every county built.'; fi
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Test build of some states (not published)
+        if: needs.plan.outputs.full != 'true'
+        run: tar -C _site -cf packed-streets.tar streets
+      - if: needs.plan.outputs.full != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: packed-streets-test
+          path: packed-streets.tar
+          retention-days: 7
       - name: Keep the packed tiles as the "streets" release
+        if: needs.plan.outputs.full == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -112,14 +125,17 @@ jobs:
           gh release upload streets streets.tar --clobber
           rm streets.tar
       - name: Add the preview
+        if: needs.plan.outputs.full == 'true'
         run: bash .github/pages-site.sh _site
-      - uses: actions/upload-pages-artifact@v3
+      - if: needs.plan.outputs.full == 'true'
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
   deploy:
-    needs: pack
-    if: ${{ !cancelled() && needs.pack.result == 'success' }}   # also when the state builds were reused (skipped)
+    needs: [plan, pack]
+    # also when the state builds were reused (skipped); only whole-country runs publish
+    if: ${{ !cancelled() && needs.pack.result == 'success' && needs.plan.outputs.full == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -129,4 +145,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

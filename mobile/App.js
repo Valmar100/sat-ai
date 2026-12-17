@@ -11,7 +11,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="light-content" backgroundColor={colors.sign} />
-      <SafeAreaView style={{ flex: 1, backgroundColor: colors.sign }} edges={['top']}>
+      <SafeAreaView style={{ backgroundColor: colors.sign }} edges={['top']}>{/* header: only as tall as its content */}
         <View style={s.header}>
           <Text style={s.plaque}>SAT.ai</Text>
           <Text style={s.slogan}>If you see something wrong just <Text style={s.sloganKey}>S</Text>end <Text style={s.sloganKey}>A</Text>bout <Text style={s.sloganKey}>T</Text>hat</Text>

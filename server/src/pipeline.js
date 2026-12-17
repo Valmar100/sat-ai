@@ -15,7 +15,10 @@ export const STATUS_LABELS = {
   funded: 'Funds secured, work underway', work_submitted: 'Work done, awaiting approval', paid: 'Complete, contractor paid',
   forwarded: 'With the responsible office',
   unrouted: 'Outside covered areas',
+  duplicate: 'Linked to an earlier report', rejected: 'Closed by staff', resolved: 'Resolved',
 };
+// Every status a report can have shows in plain words; a new one without a label still reads sensibly.
+export const statusLabel = (s) => STATUS_LABELS[s] || String(s || '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
 
 export const newCode = () => {
   const h = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -199,7 +202,7 @@ export function buildTracker(db, code) {
   const br = db.prepare('SELECT id, status FROM bid_requests WHERE incident_id=?').get(inc.id);
   const bidCount = br ? db.prepare('SELECT COUNT(*) c FROM bids WHERE bid_request_id=?').get(br.id).c : 0;
   return {
-    code: inc.code, status: inc.status, status_label: STATUS_LABELS[inc.status] || inc.status, terminal,
+    code: inc.code, status: inc.status, status_label: statusLabel(inc.status), terminal,
     category: inc.category, category_label: inc.category ? CATEGORIES[inc.category].label : null,
     severity: inc.severity, emergency: !!inc.emergency, address: inc.address, jurisdiction: inc.jurisdiction && placeLabel({ name: inc.jurisdiction, state: inc.jstate, kind: inc.jkind }), department: inc.department,
     created_at: inc.created_at, updated_at: inc.updated_at,

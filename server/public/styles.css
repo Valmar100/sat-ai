@@ -58,6 +58,8 @@ main:focus { outline: none; }
 .top nav a:hover { border-bottom-color: var(--yellow-soft); }
 .top nav a[aria-current='page'] { border-bottom-color: var(--yellow); }
 .top .who { display: flex; align-items: center; gap: 10px; font-size: .95rem; }
+/* On narrow screens the signed-in name goes on its own line, so it never squeezes the menu. */
+@media (max-width: 760px) { .top nav, .top .who { flex: 1 1 100%; } }
 .top .who .linkbtn { color: #fff; }
 
 .linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--link); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
@@ -83,7 +85,7 @@ fieldset { border: 0; padding: 0; margin: 0 0 18px; }
 .inline > input, .inline > select { width: auto; flex: 1 1 140px; }
 
 /* Layout */
-.page { padding: 36px 0 64px; }
+.page { padding-top: 36px; padding-bottom: 64px; }   /* keeps .shell's side margins */
 .split { display: grid; grid-template-columns: 5fr 6fr; gap: 44px; align-items: start; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; align-items: start; }
 .stack > * + * { margin-top: 28px; }

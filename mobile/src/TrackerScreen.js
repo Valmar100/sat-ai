@@ -38,7 +38,7 @@ export default function TrackerScreen({ initialCode }) {
     <ScrollView contentContainerStyle={s.wrap} keyboardShouldPersistTaps="handled">
       <Text style={s.h1}>Track a report</Text>
       <View style={s.row}>
-        <TextInput style={[s.input, { flex: 1 }]} value={code} onChangeText={setCode} placeholder="SAT-XXXX-XXXX" autoCapitalize="characters" autoCorrect={false} />
+        <TextInput style={[s.input, { flex: 1 }]} value={code} onChangeText={setCode} placeholderTextColor={colors.placeholder} placeholder="SAT-XXXX-XXXX" autoCapitalize="characters" autoCorrect={false} />
         <Pressable style={s.btn} onPress={() => setActive(code.trim().toUpperCase())} accessibilityRole="button"><Text style={s.btnText}>Show</Text></Pressable>
       </View>
       {!active && saved.length > 0 && (

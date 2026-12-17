@@ -16,6 +16,6 @@ npx expo start
 - Replace the placeholder bundle id / package name in `app.json` (`com.example.satai`).
 - Build store binaries with EAS Build (`npx eas build`).
 
-**Status:** source only. It has been syntax-checked but not run on a device or simulator. The image-picker API has changed across Expo SDK versions (this uses the `mediaTypes: ['images','videos']` form); if your SDK is older, use `MediaTypeOptions.All`.
+**Status:** checked with Expo SDK 58 (React Native 0.88), set up exactly as above: the Android bundle builds, and the web build was run against the SAT.ai server to send a report with the device location and follow it in the tracker. It has not yet been run on a physical phone or a store build. The image-picker API has changed across Expo SDK versions (this uses the `mediaTypes: ['images','videos']` form); if your SDK is older, use `MediaTypeOptions.All`. Pop-up messages (`Alert`) don't appear in a web browser, only on phones.
 
 **Not included yet:** the Report a crime form (web only for now); push notifications on status changes (Expo push + a server hook on `incident_events`), offline queueing of reports made without signal, and true streaming (the tracker polls every 4 s because React Native has no built-in `EventSource`; the server's SSE endpoint is ready for `react-native-sse`).

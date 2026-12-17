@@ -21,7 +21,7 @@ jobs:
     outputs:
       ready: ${{ steps.tiles.outputs.ready }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: tiles
         name: Street tiles from the "streets" release
         env:
@@ -39,7 +39,7 @@ jobs:
         name: Add the preview
         run: bash .github/pages-site.sh _site
       - if: steps.tiles.outputs.ready == 'true'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -55,4 +55,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

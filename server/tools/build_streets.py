@@ -60,7 +60,7 @@ def landmark_kind(mtfcc):
 def nice_name(n):
     n = (n or '').strip()
     if not n: return ''
-    n = re.sub(r'\bI- ?(\d+)', r'I-\1', n)
+    n = re.sub(r'\bI- ?(H-?\d+|\d+)', r'I-\1', n)   # I- 76 -> I-76; Hawaii: I- H-1 -> I-H-1
     return re.sub(r'\s+', ' ', n)
 
 # ---- tile math (Web Mercator) ----

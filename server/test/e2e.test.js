@@ -119,6 +119,7 @@ test('major city: confident Philadelphia report is routed and opened for bids au
 test('a second report at the same spot is linked as a duplicate', async () => {
   const r = await report({ description: GOOD, at: [PHILADELPHIA[0] + 0.00001, PHILADELPHIA[1] + 0.00001] });
   assert.equal((await tracker(r.data.code)).status, 'duplicate');
+  assert.equal((await tracker(r.data.code)).status_label, 'Linked to an earlier report', 'every status has a plain label');
 });
 
 test('vendor matching stays instant with ~13,500 contractors indexed', () => {

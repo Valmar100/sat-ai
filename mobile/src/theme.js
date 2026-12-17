@@ -1,5 +1,5 @@
 export const colors = {
-  sign: '#0b5b3c', signDeep: '#08432c', yellow: '#ffc72c', paper: '#edf0ee', ink: '#1e2428', ink2: '#4a545b',
+  sign: '#0b5b3c', signDeep: '#08432c', yellow: '#ffc72c', paper: '#edf0ee', ink: '#1e2428', ink2: '#4a545b', placeholder: '#7b858c',
   line: '#c5ccc8', red: '#c92a2a', white: '#fff', gray: '#9aa5a0',
 };
 export const catColor = {

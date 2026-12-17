@@ -44,7 +44,7 @@ export default function ReportScreen({ onSent }) {
     try {
       const p = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
       setCoords(p.coords);
-      setLocStatus(`Location captured (within about ${Math.round(p.coords.accuracy || 0)} m)`);
+      setLocStatus(p.coords.accuracy > 0 ? `Location captured (within about ${Math.round(p.coords.accuracy)} m)` : 'Location captured');
     } catch { setLocStatus('Could not get your location. Choose your city below.'); }
   }
 
@@ -69,7 +69,7 @@ export default function ReportScreen({ onSent }) {
 
       <Text style={s.label}>What is the problem?</Text>
       <TextInput style={[s.input, { minHeight: 110, textAlignVertical: 'top' }]} multiline value={description} onChangeText={setDescription} maxLength={2000}
-        placeholder="Large pothole in the right lane on Main Street near the bus stop" />
+        placeholderTextColor={colors.placeholder} placeholder="Large pothole in the right lane on Main Street near the bus stop" />
 
       <Text style={s.label}>Photos or video</Text>
       <View style={s.row}>
@@ -90,14 +90,14 @@ export default function ReportScreen({ onSent }) {
       <Pressable style={s.btnQuiet} onPress={locate} accessibilityRole="button"><Text style={s.btnQuietText}>Use my current location</Text></Pressable>
       <Text style={s.hint}>{locStatus}</Text>
       <TextInput style={s.input} value={place ? `${place.name}, ${place.state}` : query} onChangeText={(t) => { setPlace(null); setQuery(t); }}
-        placeholder="Or search a city, town or county" autoCorrect={false} accessibilityLabel="Search a city, town or county" />
+        placeholderTextColor={colors.placeholder} placeholder="Or search a city, town or county" autoCorrect={false} accessibilityLabel="Search a city, town or county" />
       {!place && results.map((p) => (
         <Pressable key={p.id} onPress={() => { setPlace(p); setResults([]); }} style={s.result} accessibilityRole="button">
           <Text style={s.resultName}>{p.name}, {p.state}</Text>
           <Text style={s.hint}>{SIZE[p.size]}{p.kind !== 'county' && p.county ? `, ${p.county}` : ''}</Text>
         </Pressable>
       ))}
-      <TextInput style={s.input} value={address} onChangeText={setAddress} placeholder="Address or landmark (optional)" />
+      <TextInput style={s.input} value={address} onChangeText={setAddress} placeholderTextColor={colors.placeholder} placeholder="Address or landmark (optional)" />
 
       <Text style={s.label}>Email for updates (optional)</Text>
       <TextInput style={s.input} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" />
