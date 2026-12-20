@@ -17,7 +17,7 @@ server/   Node 20+ API, AI pipeline, vendor index, contract ledger, and the web 
 cd server
 npm install
 npm start            # http://localhost:3000, seeds all 50 states + DC on first run (under a second)
-npm test             # 52 tests: API end to end (real places of every size, crime reports, public police addresses) and contact matching
+npm test             # 61 tests: API end to end (real places of every size, crime reports, public police addresses), contact matching, and the money rules
 npm run import:police  # fetch public police addresses from OpenStreetMap and Wikidata (needs internet)
 npm run test:ui      # 50 checks: renders the real web client in jsdom against the real server
 ```
@@ -54,6 +54,9 @@ Also try the other path: the same report with a shorter description (about 0.84)
 | Contractors notified by email | `notify.js` | Matched vendors are emailed with scope, distance and budget. Every email carries an unsubscribe link and postal address, is capped per vendor per day, and is recorded in `outbox` |
 | Contractors bid, agency accepts | `app.js`, `contracts.js` | Sealed bids (citizens only see a count), agency compares ratings and prices, accepts one |
 | All transactions on-platform, 1% fee | `contracts.js`, `payments.js` | Fee is `round(amount × 1%)` in integer cents, deducted from the contractor payout. Ledger entries: funding, platform fee, vendor payout. A test asserts funding = fee + payout to the cent |
+| Subcontractors paid on-platform, no fee for them | `split.js`, `contracts.js`, `payments.js` | Before marking the work complete, the prime contractor lists its subcontractors (name, amount, optional email) in its portal. Only the prime pays the 1%, on the whole contract. At payout SAT.ai pays each subcontractor its full amount directly and the prime the rest; each payout is its own ledger entry, so funding still equals fee + payouts to the cent. With Stripe, each subcontractor needs a SAT.ai contractor profile (matched by email) with payout onboarding done, and every account is checked before any money moves |
+| Real purchasing limits where known | `purchasing.js` | Philadelphia's own rule replaces the placeholder: under $34,000 is a small order purchase by informal quote and can be bid here; at $34,000 or more the job can't be opened on SAT.ai (staff are pointed to PHLContracts or Contracts Hub), and awarding a bid that large needs the formal bid reference. Source and date are in the file. Other places keep the placeholder thresholds below |
+| Stripe cost estimate | `costs.js`, admin ledger | The platform ledger estimates what Stripe charges per contract and in total, and what is left of the 1%: bank transfer in 0.8% capped at $5, 0.25% + 25¢ per payout, $2 a month per paid account (counted once per account per month). Assumes the agency pays by bank transfer; prices as noted Dec 15, 2026, so check them before relying on the numbers |
 | Real-Time Incident Tracker | `pipeline.js#buildTracker`, SSE in `app.js` | `/api/incidents/:code/stream` pushes a fresh snapshot on every change: triage → routing → bids → award → funding → completion → payout |
 | Mobile apps with photo/video upload | `mobile/` | Camera + library + GPS → same `/api/incidents` endpoint; triage runs in the background so the app returns instantly |
 | Company directory | `GET /api/vendors`, `vendors.js#importVendorsCsv` | Searchable by trade and area, with emails hidden. Populated from licensed data (see next section) |
@@ -77,7 +80,7 @@ The report then goes to the first of *city or town → county → state* that ha
 | County | 3,156 | 3: Public Works, Sheriff, Planning and Code Enforcement | $10,000 |
 | State and DC | 51 | Department of Transportation | $50,000 |
 
-\*Placeholders. Real offices, emails and thresholds come from each agency at onboarding.
+\*Placeholders, except where `server/src/purchasing.js` has the place's own published rule (so far Philadelphia: $34,000). Real offices, emails and thresholds come from each agency at onboarding.
 
 About 13,500 **sample contractors** are generated so every area has bidders: per-trade firms in each city with a population, and two regional firms per county for rural areas. They are labeled "Sample listing, not a real business" in the directory and use `.test` email addresses. Remove them (`DELETE FROM vendors WHERE source='demo'`) before onboarding real contractors.
 

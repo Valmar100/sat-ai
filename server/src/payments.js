@@ -8,7 +8,9 @@ export const feeCents = (amountCents) => Math.round((amountCents * config.feeBps
 const mock = {
   name: 'mock',
   async fund(contract) { return { ref: `mock_pi_${contract.id}`, status: 'succeeded' }; },
-  async payout(contract) { return { ref: `mock_tr_${contract.id}` }; },
+  async payout(contract, vendor, { subs = [] } = {}) {
+    return { ref: `mock_tr_${contract.id}`, subRefs: Object.fromEntries(subs.map((s) => [s.id, `mock_tr_${contract.id}_sub_${s.id}`])) };
+  },
 };
 
 // Reference adapter for Stripe "separate charges and transfers". NOT exercised by the test suite and
@@ -35,15 +37,24 @@ const stripeProvider = {
     // The agency confirms payment client-side with this secret; the webhook below finalizes funding.
     return { ref: pi.id, status: 'requires_payment', clientSecret: pi.client_secret };
   },
-  async payout(contract, vendor) {
-    if (!vendor.stripe_account_id) {
-      const e = new Error('Contractor has not finished payout onboarding'); e.status = 409; throw e;
+  // primeCents is the prime's share after the fee and its subcontractors; each sub gets its own transfer.
+  // Every account is checked before any money moves, and each transfer has its own idempotency key,
+  // so a retry after a failure part-way through never pays anyone twice.
+  async payout(contract, vendor, { primeCents = contract.vendor_net_cents, subs = [] } = {}) {
+    const stop = (m) => { const e = new Error(m); e.status = 409; throw e; };
+    if (primeCents > 0 && !vendor.stripe_account_id) stop('Contractor has not finished payout onboarding');
+    const unpaid = subs.filter((s) => !s.vendor?.stripe_account_id);
+    if (unpaid.length) stop(`Subcontractor${unpaid.length > 1 ? 's' : ''} ${unpaid.map((s) => s.name).join(', ')} must have a SAT.ai contractor profile with finished payout onboarding before payment can be released`);
+    const common = { currency: 'usd', transfer_group: `contract_${contract.id}`, 'metadata[contract_id]': String(contract.id) };
+    let ref = null;
+    if (primeCents > 0) {
+      ref = (await stripe('/transfers', { ...common, amount: String(primeCents), destination: vendor.stripe_account_id }, `sat_ai_payout_${contract.id}`)).id;
     }
-    const tr = await stripe('/transfers', {
-      amount: String(contract.vendor_net_cents), currency: 'usd', destination: vendor.stripe_account_id,
-      transfer_group: `contract_${contract.id}`, 'metadata[contract_id]': String(contract.id),
-    }, `sat_ai_payout_${contract.id}`);
-    return { ref: tr.id };
+    const subRefs = {};
+    for (const s of subs) {
+      subRefs[s.id] = (await stripe('/transfers', { ...common, amount: String(s.amount_cents), destination: s.vendor.stripe_account_id, 'metadata[subcontract_id]': String(s.id) }, `sat_ai_payout_${contract.id}_sub_${s.id}`)).id;
+    }
+    return { ref: ref || Object.values(subRefs)[0], subRefs };
   },
 };
 

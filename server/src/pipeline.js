@@ -7,7 +7,8 @@ import { route, placeLabel } from './routing.js';
 import { haversineKm } from './geo.js';
 import { addEvent, setStatus, now } from './events.js';
 import { sendMail } from './notify.js';
-import { usd } from './errors.js';
+import { httpError, usd } from './errors.js';
+import { needsFormal, purchasingRule } from './purchasing.js';
 import { buildPacket, packetText, renderPacketPdf } from './packet.js';
 
 export const STATUS_LABELS = {
@@ -42,6 +43,10 @@ export async function openBidRequest(ctx, incidentId, { createdBy, confidence = 
   const where = placeLabel({ name: inc.jurisdiction_name, state: inc.jurisdiction_state, kind: inc.jurisdiction_kind });
   const cat = CATEGORIES[inc.category];
   const cap = budgetCapCents ?? cat.est[1];
+  // A place whose own rules send larger jobs to its formal bidding (Philadelphia at $34,000) can't open them here.
+  const dept = db.prepare('SELECT * FROM departments WHERE id=?').get(inc.department_id);
+  const rule = purchasingRule({ name: inc.jurisdiction_name, state: inc.jurisdiction_state }, dept);
+  if (rule.formalOffPlatform && needsFormal(rule, cap)) throw httpError(409, rule.formalNote, 'formal_bid_required');
   const scopeText = scope || `${cat.label} at ${inc.address || 'the reported location'}. ${inc.description.slice(0, 300)}`;
   const br = db.prepare('INSERT INTO bid_requests(incident_id,trade,scope,budget_cap_cents,status,created_by,confidence,created_at) VALUES(?,?,?,?,?,?,?,?)')
     .run(incidentId, cat.trade, scopeText, cap, 'open', createdBy, confidence, now());
@@ -114,7 +119,12 @@ export async function processIncident(ctx, incidentId) {
       break;
     case 'auto_bid':
       addEvent(db, incidentId, 'verified', `Verification score ${Math.round(v.score * 100)}% cleared the ${Math.round(v.threshold * 100)}% threshold`);
-      await openBidRequest(ctx, incidentId, { createdBy: 'ai', confidence: v.score });
+      try {
+        await openBidRequest(ctx, incidentId, { createdBy: 'ai', confidence: v.score });
+      } catch (e) {
+        if (e.code !== 'formal_bid_required') throw e;
+        setStatus(db, incidentId, 'under_review', 'review', 'Likely too large for informal bidding here, so staff will decide how to buy it');
+      }
       break;
     case 'duplicate':
       setStatus(db, incidentId, 'duplicate', 'duplicate', 'Matches an existing open report at this spot, so it is linked rather than handled twice');

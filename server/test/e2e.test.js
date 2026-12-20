@@ -256,6 +256,90 @@ test('town purchasing threshold requires a procurement reference', async () => {
   assert.equal((await call('POST', `/api/bids/${bid.id}/accept`, { token: staff, json: { procurement_ref: 'PO-2026-0042' } })).status, 200);
 });
 
+test("Philadelphia's own $34,000 limit: bigger jobs go to the city's formal bidding, and awards need a reference", async () => {
+  const r = await report({ description: GOOD, at: [39.9700, -75.1800], photo: false });
+  assert.equal((await tracker(r.data.code)).status, 'under_review', 'no photo, so staff decide');
+  const staff = await login('staff.philadelphia@demo.test');
+  const inc = (await queue(staff, 'review')).find((i) => i.code === r.data.code);
+  const detail = (await call('GET', `/api/agency/incidents/${inc.id}`, { token: staff })).data;
+  assert.equal(detail.purchasing.limit_cents, 3400000);
+  assert.equal(detail.purchasing.placeholder, false);
+  assert.equal(detail.purchasing.formal_off_platform, true);
+  const tooBig = await call('POST', `/api/agency/incidents/${inc.id}/approve`, { token: staff, json: { budget_cap_cents: 3400000 } });
+  assert.equal(tooBig.status, 409);
+  assert.equal(tooBig.data.code, 'formal_bid_required');
+  assert.equal((await tracker(r.data.code)).status, 'under_review', 'nothing was opened');
+  assert.equal((await call('POST', `/api/agency/incidents/${inc.id}/approve`, { token: staff, json: { budget_cap_cents: 3399900 } })).status, 200, 'just under the limit is a small order purchase');
+
+  // A bid at the limit can still arrive; awarding it needs the formal bid reference.
+  const p1 = await login('paving1.philadelphia@demo.test');
+  const opp = (await call('GET', '/api/vendor/opportunities', { token: p1 })).data.opportunities.find((o) => o.budget_cap_cents === 3399900);
+  assert.equal((await call('POST', `/api/bid-requests/${opp.id}/bids`, { token: p1, json: { amount_cents: 3500000, days: 20 } })).status, 201);
+  const bid = (await call('GET', `/api/agency/incidents/${inc.id}`, { token: staff })).data.bids[0];
+  const blocked = await call('POST', `/api/bids/${bid.id}/accept`, { token: staff, json: {} });
+  assert.equal(blocked.data.code, 'formal_procurement_required');
+  assert.match(blocked.data.error, /\$34,000/);
+  const ok = await call('POST', `/api/bids/${bid.id}/accept`, { token: staff, json: { procurement_ref: 'PHL-2026-0099' } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.feeCents, 35000, '1% of the whole contract');
+  S.phillyBig = { code: r.data.code, incId: inc.id, contractId: ok.data.contractId };
+});
+
+test('subcontractor split: prime pays the 1% on the whole contract, subcontractors are paid directly with no fee', async () => {
+  const { contractId: cid, incId, code } = S.phillyBig;
+  const p1 = await login('paving1.philadelphia@demo.test');
+  const p2 = await login('paving2.philadelphia@demo.test');
+  const staff = await login('staff.philadelphia@demo.test');
+  const add = (token, json) => call('POST', `/api/contracts/${cid}/subcontracts`, { token, json });
+  assert.equal((await add(p2, { name: 'Not my job', amount_cents: 1000 })).status, 403, 'only the prime contractor lists subcontractors');
+  assert.equal((await add(p1, { name: '', amount_cents: 1000 })).status, 400);
+  assert.equal((await add(p1, { name: 'Ridge Ave Concrete', amount_cents: 1000000 })).status, 201);
+  const second = await add(p1, { name: 'Line Striping LLC', amount_cents: 500000 });
+  assert.equal(second.status, 201);
+  assert.equal(second.data.split.prime_keeps_cents, 3500000 - 35000 - 1500000);
+  const tooMuch = await add(p1, { name: 'Too Big Co', amount_cents: 2000000 });
+  assert.equal(tooMuch.status, 400, 'subcontractors can never get more than the prime has left');
+  assert.equal((await call('DELETE', `/api/contracts/${cid}/subcontracts/${second.data.id}`, { token: p1 })).status, 200);
+
+  const mine = (await call('GET', '/api/vendor/contracts', { token: p1 })).data.contracts.find((c) => c.id === cid);
+  assert.deepEqual(mine.subcontracts.map((x) => [x.name, x.amount_cents]), [['Ridge Ave Concrete', 1000000]]);
+  assert.equal(mine.split.prime_keeps_cents, 2465000);
+
+  assert.equal((await call('POST', `/api/contracts/${cid}/fund`, { token: staff })).data.status, 'funded');
+  assert.equal((await call('POST', `/api/contracts/${cid}/complete`, { token: p1, json: { note: 'Repaved' } })).status, 200);
+  assert.equal((await add(p1, { name: 'Late Co', amount_cents: 1000 })).status, 409, 'list is fixed once work is submitted');
+  const agencyView = (await call('GET', `/api/agency/incidents/${incId}`, { token: staff })).data.contract;
+  assert.equal(agencyView.subcontracts.length, 1);
+  assert.equal((await call('POST', `/api/contracts/${cid}/approve`, { token: staff })).status, 200);
+
+  const rows = db.prepare('SELECT kind, amount_cents, subcontract_id FROM ledger WHERE contract_id=? ORDER BY id').all(cid);
+  assert.deepEqual(rows.map((x) => [x.kind, x.amount_cents, x.subcontract_id != null]), [
+    ['funding', 3500000, false], ['platform_fee', 35000, false], ['vendor_payout', 2465000, false], ['vendor_payout', 1000000, true],
+  ]);
+  assert.equal(db.prepare('SELECT payout_ref FROM subcontracts WHERE contract_id=?').get(cid).payout_ref, `mock_tr_${cid}_sub_${db.prepare('SELECT id FROM subcontracts WHERE contract_id=?').get(cid).id}`);
+  const sum = (k) => db.prepare('SELECT COALESCE(SUM(amount_cents),0) s FROM ledger WHERE kind=?').get(k).s;
+  assert.equal(sum('platform_fee') + sum('vendor_payout'), sum('funding'), 'ledger still balances to the cent');
+  assert.equal((await tracker(code)).status, 'paid');
+  const mail = db.prepare(`SELECT body FROM outbox WHERE subject=? ORDER BY id DESC`).get(`Payment released (${code})`).body;
+  assert.match(mail, /\$24,650\.00/);
+  assert.match(mail, /Ridge Ave Concrete \$10,000\.00/);
+});
+
+test('admin ledger estimates Stripe costs per contract and in total', async () => {
+  const led = (await call('GET', '/api/admin/ledger', { token: await login('admin@demo.test') })).data;
+  const sc = led.stripe_costs;
+  assert.ok(sc.paid_out.contracts >= 2);
+  assert.equal(sc.paid_out.fee_cents, led.fees_earned_cents, 'fees in the estimate match the ledger');
+  assert.equal(sc.paid_out.net_cents, sc.paid_out.fee_cents - sc.paid_out.stripe_cents);
+  const big = sc.contracts.find((c) => c.code === S.phillyBig.code);
+  // $35,000 in by bank transfer: 0.8% would be $280, capped at $5. Two payouts: $24,650 and $10,000.
+  assert.equal(big.ach_in_cents, 500);
+  assert.equal(big.payout_cents, (6163 + 25) + (2500 + 25));
+  assert.equal(big.account_cents, 400);
+  assert.equal(big.net_cents, 35000 - 500 - 8713 - 400);
+  assert.equal(led.recent.filter((x) => x.sub).length, 1, 'subcontractor payouts are marked in the ledger');
+});
+
 test('directory filters by state, hides emails, and labels sample listings', async () => {
   const dir = (await call('GET', '/api/vendors?state=WY&trade=paving')).data;
   assert.ok(dir.total > 0 && dir.vendors.every((v) => v.state === 'WY'));

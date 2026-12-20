@@ -16,7 +16,10 @@ import { createGeoIndex } from './geoindex.js';
 import { loadGeodata } from './geodata.js';
 import { SIZE_LABELS, SIZE_ORDER } from './catalog.js';
 import { STATUS_LABELS, buildTracker, newCode, openBidRequest, processIncident, statusLabel } from './pipeline.js';
-import { acceptBid, approveWork, finalizeFunding, fundContract, submitWork } from './contracts.js';
+import { acceptBid, addSubcontract, approveWork, finalizeFunding, fundContract, listSubcontracts, removeSubcontract, submitWork } from './contracts.js';
+import { purchasingRule } from './purchasing.js';
+import { contractSplit } from './split.js';
+import { STRIPE_PRICES, stripeCosts, stripeCostTotals } from './costs.js';
 import { verifyStripeSignature } from './payments.js';
 import { httpError } from './errors.js';
 import { DEMO_LOGINS } from './seed.js';
@@ -378,6 +381,13 @@ export function createApp(db) {
     res.json({ incidents: rows.map((r) => ({ ...r, category_label: r.category ? CATEGORIES[r.category].label : null, status_label: statusLabel(r.status) })), counts });
   });
 
+  // A contract with its subcontractors and who gets what (see split.js).
+  const withSplit = (c) => {
+    if (!c) return c;
+    const subcontracts = listSubcontracts(db, c.id).map((x) => ({ id: x.id, name: x.name, amount_cents: x.amount_cents, linked: x.vendor_id != null, paid: x.payout_ref != null }));
+    return { ...c, subcontracts, split: contractSplit(c.amount_cents, c.fee_cents, subcontracts) };
+  };
+
   const ownIncident = (req) => {
     const inc = db.prepare('SELECT * FROM incidents WHERE id=?').get(req.params.id);
     if (!inc || inc.jurisdiction_id !== req.user.jurisdiction_id) throw httpError(404, 'Report not found');
@@ -388,8 +398,9 @@ export function createApp(db) {
     const inc = ownIncident(req);
     const br = db.prepare('SELECT * FROM bid_requests WHERE incident_id=?').get(inc.id);
     const bids = br ? db.prepare(`SELECT b.*, v.name vendor_name, v.rating, v.completed_jobs, v.license_verified FROM bids b JOIN vendors v ON v.id=b.vendor_id WHERE b.bid_request_id=? ORDER BY b.amount_cents`).all(br.id) : [];
-    const contract = db.prepare('SELECT c.*, v.name vendor_name FROM contracts c JOIN vendors v ON v.id=c.vendor_id WHERE c.incident_id=?').get(inc.id) || null;
+    const contract = withSplit(db.prepare('SELECT c.*, v.name vendor_name FROM contracts c JOIN vendors v ON v.id=c.vendor_id WHERE c.incident_id=?').get(inc.id) || null);
     const dept = db.prepare('SELECT * FROM departments WHERE id=?').get(inc.department_id);
+    const rule = dept ? purchasingRule(db.prepare('SELECT name, state FROM jurisdictions WHERE id=?').get(inc.jurisdiction_id), dept) : null;
     res.json({
       incident: { ...inc, category_label: inc.category ? CATEGORIES[inc.category].label : null, status_label: statusLabel(inc.status), reporter_email: undefined },
       analysis: inc.triage_json ? JSON.parse(inc.triage_json) : null,
@@ -403,6 +414,10 @@ export function createApp(db) {
       ledger: contract ? db.prepare('SELECT kind, amount_cents, created_at FROM ledger WHERE contract_id=? ORDER BY id').all(contract.id) : [],
       department: dept, departments: db.prepare('SELECT id, name FROM departments WHERE jurisdiction_id=?').all(inc.jurisdiction_id),
       default_budget_cents: inc.category ? CATEGORIES[inc.category].est?.[1] ?? null : null,
+      purchasing: rule && {
+        name: rule.name, limit_cents: rule.limitCents, inclusive: rule.inclusive, formal_off_platform: rule.formalOffPlatform,
+        informal_note: rule.informalNote, formal_note: rule.formalNote, links: rule.links, source: rule.source, placeholder: rule.placeholder,
+      },
     });
   });
 
@@ -477,22 +492,48 @@ export function createApp(db) {
   app.get('/api/vendor/contracts', vendorOnly, (req, res) => {
     res.json({ contracts: db.prepare(`SELECT c.id, c.amount_cents, c.fee_cents, c.vendor_net_cents, c.status, c.work_note, i.code, i.address, i.category, d.name department
       FROM contracts c JOIN incidents i ON i.id=c.incident_id JOIN departments d ON d.id=c.department_id WHERE c.vendor_id=? ORDER BY c.id DESC`).all(req.user.vendor_id)
-      .map((c) => ({ ...c, category_label: CATEGORIES[c.category].label })) });
+      .map((c) => ({ ...withSplit(c), category_label: CATEGORIES[c.category].label })) });
+  });
+  app.post('/api/contracts/:id/subcontracts', vendorOnly, (req, res) => {
+    res.status(201).json(addSubcontract(ctx, { contractId: Number(req.params.id), user: req.user, name: req.body.name, email: req.body.email, amountCents: req.body.amount_cents }));
+  });
+  app.delete('/api/contracts/:id/subcontracts/:subId', vendorOnly, (req, res) => {
+    removeSubcontract(ctx, { contractId: Number(req.params.id), subId: Number(req.params.subId), user: req.user });
+    res.json({ ok: true });
   });
   app.post('/api/contracts/:id/complete', vendorOnly, wrap(async (req, res) => { await submitWork(ctx, { contractId: Number(req.params.id), user: req.user, note: req.body.note }); res.json({ ok: true }); }));
 
   // ---------- Platform admin ----------
   const admin = requireAuth(db, 'admin');
+
+  // Stripe's likely cost for each contract and for everything paid out so far (see costs.js). Estimates only.
+  const stripeCostReport = () => {
+    const rows = db.prepare(`SELECT c.id, c.amount_cents, c.fee_cents, c.vendor_id, c.status, c.updated_at, i.code
+      FROM contracts c JOIN incidents i ON i.id=c.incident_id WHERE c.status NOT IN ('pending_funding','funding') ORDER BY c.id DESC`).all();
+    const shaped = rows.map((c) => {
+      const subs = listSubcontracts(db, c.id);
+      const split = contractSplit(c.amount_cents, c.fee_cents, subs);
+      const payouts = [...(split.prime_keeps_cents > 0 ? [split.prime_keeps_cents] : []), ...subs.map((x) => x.amount_cents)];
+      const payees = [...(split.prime_keeps_cents > 0 ? [`v${c.vendor_id}`] : []), ...subs.map((x) => (x.vendor_id ? `v${x.vendor_id}` : `s${x.id}`))];
+      return { ...c, subs: subs.length, payouts, payees, month: c.updated_at.slice(0, 7) };
+    });
+    return {
+      prices: STRIPE_PRICES,
+      paid_out: stripeCostTotals(shaped.filter((c) => c.status === 'paid_out')),
+      contracts: shaped.slice(0, 20).map((c) => ({ code: c.code, status: c.status, amount_cents: c.amount_cents, subcontractors: c.subs, ...stripeCosts({ amountCents: c.amount_cents, feeCents: c.fee_cents, payouts: c.payouts }) })),
+    };
+  };
   app.get('/api/admin/ledger', admin, (req, res) => {
     const sum = (kind) => db.prepare('SELECT COALESCE(SUM(amount_cents),0) s FROM ledger WHERE kind=?').get(kind).s;
     res.json({
+      stripe_costs: stripeCostReport(),
       fee_bps: config.feeBps, funded_cents: sum('funding'), fees_earned_cents: sum('platform_fee'), vendor_payouts_cents: sum('vendor_payout'),
       closed_contracts: db.prepare("SELECT COUNT(*) c FROM contracts WHERE status='paid_out'").get().c,
       connected_police: db.prepare("SELECT COUNT(*) c FROM departments WHERE verified=1 AND opted_out=0").get().c,
       public_police: db.prepare("SELECT COUNT(*) c FROM departments WHERE verified=0 AND public_email_source IS NOT NULL AND opted_out=0").get().c,
       opted_out_police: db.prepare('SELECT COUNT(*) c FROM departments WHERE opted_out=1').get().c,
       police_sources: loadGeodata().police.sources || [], police_contacts_generated: loadGeodata().police.generated_at || null, vendors: ctx.vendorIndex.count, jurisdictions: db.prepare('SELECT COUNT(*) c FROM jurisdictions').get().c, coverage: totals,
-      recent: db.prepare('SELECT l.kind, l.amount_cents, l.created_at, i.code FROM ledger l JOIN contracts c ON c.id=l.contract_id JOIN incidents i ON i.id=c.incident_id ORDER BY l.id DESC LIMIT 20').all(),
+      recent: db.prepare('SELECT l.kind, l.amount_cents, l.created_at, l.subcontract_id IS NOT NULL sub, i.code FROM ledger l JOIN contracts c ON c.id=l.contract_id JOIN incidents i ON i.id=c.incident_id ORDER BY l.id DESC LIMIT 20').all(),
     });
   });
   // Agency-confirmed contacts. Columns: state, place, office, email, phone, report_url.

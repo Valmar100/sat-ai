@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS ledger(
   kind TEXT NOT NULL CHECK(kind IN('funding','platform_fee','vendor_payout')),
   amount_cents INTEGER NOT NULL, ref TEXT, created_at TEXT NOT NULL
 );
+-- Subcontractors the prime contractor pays out of its share. SAT.ai pays them directly at payout,
+-- and they pay no fee: the 1% comes only from the prime contractor, on the whole contract.
+CREATE TABLE IF NOT EXISTS subcontracts(
+  id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id),
+  name TEXT NOT NULL, email TEXT, vendor_id INTEGER REFERENCES vendors(id), amount_cents INTEGER NOT NULL,
+  payout_ref TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subcontracts_contract ON subcontracts(contract_id);
 CREATE TABLE IF NOT EXISTS outbox(
   id INTEGER PRIMARY KEY, to_email TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
   kind TEXT NOT NULL, vendor_id INTEGER, department_id INTEGER, attachments TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL
@@ -104,6 +112,8 @@ export function openDb(file = ':memory:') {
   add('incidents', 'kind', "TEXT NOT NULL DEFAULT 'issue'"); add('incidents', 'crime_json', 'TEXT'); add('incidents', 'contact_json', 'TEXT');
   add('departments', 'public_email_source', 'TEXT'); add('departments', 'public_email_url', 'TEXT');
   add('departments', 'opted_out', 'INTEGER NOT NULL DEFAULT 0'); add('departments', 'optout_token', 'TEXT');
+  // A vendor_payout entry with subcontract_id set is a payout to that subcontractor, not to the prime.
+  add('ledger', 'subcontract_id', 'INTEGER');
   add('media', 'sha256', 'TEXT'); add('media', 'metadata', 'TEXT'); add('outbox', 'department_id', 'INTEGER'); add('outbox', 'attachments', 'TEXT');
   return db;
 }

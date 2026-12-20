@@ -1377,8 +1377,22 @@ async function viewAgency() {
     const status = inc.status;
     if (status === 'under_review' && d.default_budget_cents) {
       const cap = h('input', { id: 'cap', type: 'number', min: 1, step: '1', value: String(Math.round(d.default_budget_cents / 100)) });
+      const openBtn = h('button', { class: 'btn', onclick: act(() => api(`/api/agency/incidents/${inc.id}/approve`, { method: 'POST', json: { budget_cap_cents: Math.round(Number(cap.value) * 100) } })) }, 'Open for bids');
+      // The place's purchasing limit, shown as the amount changes (Philadelphia: $34,000 or more goes to the city's own bidding).
+      const rule = d.purchasing; const ruleNote = h('div', { 'aria-live': 'polite' });
+      const showRule = () => {
+        if (!rule) return;
+        const cents = Math.round(Number(cap.value) * 100);
+        const formal = rule.inclusive ? cents >= rule.limit_cents : cents > rule.limit_cents;
+        const blocked = formal && rule.formal_off_platform;
+        openBtn.disabled = blocked;
+        ruleNote.replaceChildren(formal
+          ? notice([rule.formal_note, rule.links.length ? [' ', rule.links.map((l, i) => [i ? ' or ' : '', h('a', { href: l.url, target: '_blank', rel: 'noopener' }, l.label)])] : null], blocked ? 'error' : '')
+          : h('p', { class: 'hint' }, rule.informal_note, rule.placeholder ? ' (placeholder limit until this agency confirms its own)' : ''));
+      };
+      cap.addEventListener('input', showRule); showRule();
       parts.push(h('section', {}, h('h3', { class: 'section-title' }, 'Decide'),
-        h('div', { class: 'inline' }, field('Budget guidance for bidders (USD)', cap), h('button', { class: 'btn', onclick: act(() => api(`/api/agency/incidents/${inc.id}/approve`, { method: 'POST', json: { budget_cap_cents: Math.round(Number(cap.value) * 100) } })) }, 'Open for bids')),
+        h('div', { class: 'inline' }, field('Budget guidance for bidders (USD)', cap), openBtn), ruleNote,
         h('div', { class: 'actions' }, h('button', { class: 'btn stop', onclick: act(() => api(`/api/agency/incidents/${inc.id}/reject`, { method: 'POST', json: { reason: 'Not actionable' } })) }, 'Close without action')),
         msg));
     } else if (status === 'forwarded') {
@@ -1422,7 +1436,10 @@ async function viewAgency() {
         : c.status === 'work_submitted' ? h('button', { class: 'btn', onclick: act(() => api(`/api/contracts/${c.id}/approve`, { method: 'POST' })) }, 'Approve and release payment') : null;
       parts.push(h('section', {}, h('h3', { class: 'section-title' }, 'Contract'),
         h('p', {}, c.vendor_name, ': ', h('strong', {}, CONTRACT_LABELS[c.status] || c.status)),
-        h('dl', { class: 'money' }, h('dt', {}, 'Contract amount'), h('dd', {}, usd(c.amount_cents)), h('dt', {}, `Platform fee (${store.meta.feeBps / 100}%, from contractor)`), h('dd', {}, usd(c.fee_cents)), h('dt', {}, 'Contractor receives'), h('dd', {}, usd(c.vendor_net_cents))),
+        h('dl', { class: 'money' }, h('dt', {}, 'Contract amount'), h('dd', {}, usd(c.amount_cents)), h('dt', {}, `Platform fee (${store.meta.feeBps / 100}%, from contractor)`), h('dd', {}, usd(c.fee_cents)), h('dt', {}, 'Contractor receives'), h('dd', {}, usd(c.vendor_net_cents)),
+          c.subcontracts.map((x) => [h('dt', {}, `of which to subcontractor ${x.name} (no fee)`), h('dd', {}, usd(x.amount_cents))]),
+          c.subcontracts.length ? [h('dt', {}, 'Prime contractor keeps'), h('dd', {}, usd(c.split.prime_keeps_cents))] : null),
+        c.subcontracts.length > 0 && h('p', { class: 'hint' }, 'SAT.ai pays each subcontractor directly when you release payment.'),
         c.procurement_ref && h('p', { class: 'hint' }, `Procurement reference: ${c.procurement_ref}`),
         c.work_note && h('p', {}, h('strong', {}, 'Contractor note: '), c.work_note),
         c.status === 'pending_funding' && h('p', { class: 'hint' }, 'Funds are held until you approve the finished work.'),
@@ -1463,9 +1480,10 @@ async function viewAdmin() {
         try { const r = await api('/api/admin/agency-contacts', { method: 'POST', text: await pcsv.files[0].text() }); pout.append(notice(`Connected ${r.updated} office${r.updated === 1 ? '' : 's'}.${r.unmatched.length ? ` Not matched: ${r.unmatched.slice(0, 10).join('; ')}${r.unmatched.length > 10 ? '…' : ''}` : ''}`, r.unmatched.length ? '' : 'ok')); }
         catch (ex) { pout.append(notice(ex.message, 'error')); }
       } }, 'Connect offices')), pout),
+    stripeCostSection(l.stripe_costs),
     h('section', {}, h('h2', { class: 'section-title' }, 'Recent ledger entries'),
       l.recent.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, 'Report'), h('th', {}, 'Entry'), h('th', { class: 'num' }, 'Amount'))),
-        h('tbody', {}, l.recent.map((r) => h('tr', {}, h('td', {}, when(r.created_at)), h('td', {}, r.code), h('td', {}, { funding: 'Funding received', platform_fee: 'Platform fee', vendor_payout: 'Contractor payout' }[r.kind]), h('td', { class: 'num' }, usd(r.amount_cents))))))) : h('p', { class: 'muted' }, 'No transactions yet.')),
+        h('tbody', {}, l.recent.map((r) => h('tr', {}, h('td', {}, when(r.created_at)), h('td', {}, r.code), h('td', {}, r.sub ? 'Subcontractor payout' : { funding: 'Funding received', platform_fee: 'Platform fee', vendor_payout: 'Contractor payout' }[r.kind]), h('td', { class: 'num' }, usd(r.amount_cents))))))) : h('p', { class: 'muted' }, 'No transactions yet.')),
     h('section', {}, h('h2', { class: 'section-title' }, 'Import contractors from a licensed CSV'),
       h('p', { class: 'hint' }, 'Columns: name, email, phone, website, trades (separated by ;), lat, lng, city, state, service_radius_miles (or service_radius_km), license_no. Only import data you have the right to use.'),
       field('CSV file', csv), h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: async () => {
@@ -1474,6 +1492,24 @@ async function viewAdmin() {
         try { const r = await api('/api/admin/vendors/import', { method: 'POST', text: await csv.files[0].text() }); out.append(notice(`Imported ${r.added} contractors, skipped ${r.skipped} incomplete rows.`, 'ok')); }
         catch (ex) { out.append(notice(ex.message, 'error')); }
       } }, 'Import')), out)));
+}
+
+// What Stripe likely charges for each contract, and what is left of the fee. Estimates, not Stripe's numbers.
+function stripeCostSection(sc) {
+  if (!sc) return null;
+  const p = sc.prices; const t = sc.paid_out;
+  const pctOf = (b) => `${b / 100}%`;
+  return h('section', {}, h('h2', { class: 'section-title' }, 'Stripe costs, estimated'),
+    h('dl', { class: 'money' },
+      h('dt', {}, `Fees earned on ${t.contracts} paid-out contract${t.contracts === 1 ? '' : 's'}`), h('dd', {}, usd(t.fee_cents)),
+      h('dt', {}, `Bank transfers in, ${pctOf(p.achInBps)} capped at ${usd(p.achInCapCents)} each`), h('dd', {}, `−${usd(t.ach_in_cents)}`),
+      h('dt', {}, `Payouts, ${pctOf(p.payoutBps)} + ${usd(p.payoutFixedCents)} each (${t.payouts})`), h('dd', {}, `−${usd(t.payout_cents)}`),
+      h('dt', {}, `Active payee accounts, ${usd(p.activeAccountCents)} a month each (${t.accounts})`), h('dd', {}, `−${usd(t.account_cents)}`),
+      h('dt', {}, 'Net to SAT.ai'), h('dd', {}, h('strong', {}, usd(t.net_cents)))),
+    h('p', { class: 'hint' }, `${p.assumes} Stripe prices as read on ${p.readOn}; check stripe.com/pricing before relying on them. A card payment from an agency would cost much more.`),
+    sc.contracts.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Report'), h('th', { class: 'num' }, 'Contract'), h('th', { class: 'num' }, 'Fee'), h('th', { class: 'num' }, 'Stripe, est.'), h('th', { class: 'num' }, 'Net'))),
+      h('tbody', {}, sc.contracts.map((c) => h('tr', {}, h('td', {}, c.code, c.subcontractors ? h('div', { class: 'hint' }, `${c.subcontractors} subcontractor${c.subcontractors > 1 ? 's' : ''}`) : null),
+        h('td', { class: 'num' }, usd(c.amount_cents)), h('td', { class: 'num' }, usd(c.fee_cents)), h('td', { class: 'num' }, `−${usd(c.stripe_cents)}`), h('td', { class: 'num' }, usd(c.net_cents))))))) : h('p', { class: 'muted' }, 'No funded contracts yet.'));
 }
 
 // ---------- contractor portal ----------
@@ -1519,11 +1555,33 @@ async function contractsView(redraw) {
     const msg = h('div', { 'aria-live': 'polite' });
     return h('li', {}, h('div', { class: 'row-head' }, h('h3', {}, `${c.category_label}, ${c.code}`), h('span', { class: 'status' }, CONTRACT_LABELS[c.status] || c.status)),
       h('div', { class: 'meta' }, h('span', {}, c.department), c.address && h('span', {}, c.address)),
-      h('dl', { class: 'money' }, h('dt', {}, 'Contract amount'), h('dd', {}, usd(c.amount_cents)), h('dt', {}, `Platform fee (${store.meta.feeBps / 100}%)`), h('dd', {}, usd(c.fee_cents)), h('dt', {}, 'You receive'), h('dd', {}, usd(c.vendor_net_cents))),
+      h('dl', { class: 'money' }, h('dt', {}, 'Contract amount'), h('dd', {}, usd(c.amount_cents)), h('dt', {}, `Platform fee (${store.meta.feeBps / 100}%, on the whole contract)`), h('dd', {}, usd(c.fee_cents)),
+        c.subcontracts.length ? [h('dt', {}, 'To your subcontractors (no fee)'), h('dd', {}, usd(c.split.sub_total_cents)), h('dt', {}, 'You receive'), h('dd', {}, usd(c.split.prime_keeps_cents))] : [h('dt', {}, 'You receive'), h('dd', {}, usd(c.vendor_net_cents))]),
+      subcontractsBox(c, redraw),
       c.status === 'funded' && h('div', { class: 'inline' }, field('Completion note', note), h('button', { class: 'btn', onclick: async () => {
         try { await api(`/api/contracts/${c.id}/complete`, { method: 'POST', json: { note: note.value } }); redraw(); } catch (ex) { msg.replaceChildren(notice(ex.message, 'error')); }
       } }, 'Mark work complete')), msg);
   }));
+}
+
+// Subcontractors: the prime lists them before marking the work complete, and SAT.ai pays each one directly.
+const SUB_EDITABLE = ['pending_funding', 'funding_pending', 'funded'];
+function subcontractsBox(c, redraw) {
+  const editable = SUB_EDITABLE.includes(c.status);
+  if (!editable && !c.subcontracts.length) return null;
+  const msg = h('div', { 'aria-live': 'polite' });
+  const name = h('input', { id: `sn${c.id}`, maxlength: 120, placeholder: 'Company name' });
+  const email = h('input', { id: `se${c.id}`, type: 'email', maxlength: 200, placeholder: 'Optional', autocomplete: 'off' });
+  const amount = h('input', { id: `sa${c.id}`, type: 'number', min: 1, step: '0.01', placeholder: 'USD' });
+  const run = (fn) => async (e) => { msg.replaceChildren(); const b = e.currentTarget; b.disabled = true; try { await fn(); redraw(); } catch (ex) { msg.replaceChildren(notice(ex.message, 'error')); b.disabled = false; } };
+  return h('section', {}, h('h4', {}, 'Subcontractors'),
+    c.subcontracts.length
+      ? h('ul', { class: 'subs' }, c.subcontracts.map((x) => h('li', {}, `${x.name}: ${usd(x.amount_cents)}`, x.paid ? ' (paid)' : '',
+        editable && [' ', h('button', { class: 'btn quiet small', 'aria-label': `Remove ${x.name}`, onclick: run(() => api(`/api/contracts/${c.id}/subcontracts/${x.id}`, { method: 'DELETE' })) }, 'Remove')])))
+      : h('p', { class: 'hint' }, 'None. SAT.ai pays any subcontractor you list directly from your share, and they pay no fee.'),
+    editable && h('div', { class: 'inline' }, field('Subcontractor', name), field('Their email', email, 'Same email as their SAT.ai profile, so they can be paid'), field('Amount (USD)', amount),
+      h('button', { class: 'btn small', onclick: run(() => api(`/api/contracts/${c.id}/subcontracts`, { method: 'POST', json: { name: name.value, email: email.value, amount_cents: Math.round(Number(amount.value) * 100) } })) }, 'Add')),
+    msg);
 }
 
 function vendorAuth() {
