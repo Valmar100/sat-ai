@@ -19,7 +19,7 @@ npm install
 npm start            # http://localhost:3000, seeds all 50 states + DC on first run (under a second)
 npm test             # 61 tests: API end to end (real places of every size, crime reports, public police addresses), contact matching, and the money rules
 npm run import:police  # fetch public police addresses from OpenStreetMap and Wikidata (needs internet)
-npm run test:ui      # 50 checks: renders the real web client in jsdom against the real server
+npm run test:ui      # 59 checks: renders the real web client in jsdom against the real server
 ```
 
 Demo logins (password `demo1234`, shown on the sign-in pages only while `NODE_ENV` is not `production`) cover every size of government:

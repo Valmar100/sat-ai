@@ -154,6 +154,21 @@ w.document.querySelectorAll('.tabs button')[1].click(); await sleep(400);
 w.document.querySelector('.queue button').click(); await sleep(500);
 check('AI assessment with threshold meter renders', !!w.document.querySelector('.meter'));
 
+// Philadelphia's own $34,000 limit on a report staff must decide on (no photo, so it waits for review).
+const fd2 = new FormData();
+fd2.append('description', 'Large pothole on Spring Garden Street with cracked asphalt, deep enough that it damaged my tire. It is in the right lane near the bus stop.');
+fd2.append('lat', '39.9700'); fd2.append('lng', '-75.1800');
+await fetch(`${base}/api/incidents`, { method: 'POST', body: fd2 });
+await ctx.jobs.idle();
+w = await openPage('#/agency', tokens.staff);
+w.document.querySelector('.queue button').click(); await sleep(500);
+check("Philadelphia's limit shown under the budget", /Under \$34,000 this is a small order purchase/.test(w.document.querySelector('main').textContent));
+const capEl = w.document.querySelector('#cap'); capEl.value = '34000'; capEl.dispatchEvent(new w.Event('input'));
+const openBtn = [...w.document.querySelectorAll('button')].find((b) => b.textContent === 'Open for bids');
+check('Open for bids is off at $34,000, pointing to the city bid sites', openBtn?.disabled && [...w.document.querySelectorAll('.notice a')].some((a) => a.textContent === 'PHLContracts'));
+capEl.value = '33999'; capEl.dispatchEvent(new w.Event('input'));
+check('and on again just under it', openBtn && !openBtn.disabled);
+
 console.log('Contractor portal');
 w = await openPage('#/vendor', tokens.vendor);
 check('open Philadelphia job listed', text(w, '.rows .meta span').some((t) => t.startsWith('Philadelphia, PA')));
@@ -162,9 +177,35 @@ w = await openPage('#/vendor');
 check('registration has state and base pickers', !!w.document.querySelector('#vc-state') && !!w.document.querySelector('#vc-place'));
 check('travel distance asked in miles', w.document.querySelector('label[for=vr]')?.textContent === 'How far will you travel (miles)?' && w.document.querySelector('#vr').value === '15', w.document.querySelector('label[for=vr]')?.textContent);
 
+// Subcontractors on an awarded contract, then the payout and the Stripe estimate.
+const j = async (method, url, token, json) => (await fetch(`${base}${url}`, { method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: json ? JSON.stringify(json) : undefined })).json();
+const opp = (await j('GET', '/api/vendor/opportunities', tokens.vendor)).opportunities.find((o) => o.jurisdiction === 'Philadelphia, PA');
+await j('POST', `/api/bid-requests/${opp.id}/bids`, tokens.vendor, { amount_cents: 500000, days: 4 });
+const active = (await j('GET', '/api/agency/incidents?bucket=active', tokens.staff)).incidents.find((i) => i.code === code);
+const bidId = (await j('GET', `/api/agency/incidents/${active.id}`, tokens.staff)).bids[0].id;
+const { contractId } = await j('POST', `/api/bids/${bidId}/accept`, tokens.staff, {});
+await j('POST', `/api/contracts/${contractId}/subcontracts`, tokens.vendor, { name: 'Ridge Ave Concrete', amount_cents: 100000 });
+w = await openPage('#/vendor', tokens.vendor);
+[...w.document.querySelectorAll('.tabs button')].find((b) => b.textContent === 'My contracts').click(); await sleep(500);
+const mc = w.document.querySelector('main').textContent;
+check('contract lists the subcontractor and what the prime keeps', /Ridge Ave Concrete: \$1,000\.00/.test(mc) && /You receive\$3,950\.00/.test(mc), mc.slice(0, 300));
+check('subcontractor form offered before work is done', !!w.document.querySelector(`#sn${contractId}`) && [...w.document.querySelectorAll('button')].some((b) => b.textContent === 'Remove'));
+await j('POST', `/api/contracts/${contractId}/fund`, tokens.staff);
+await j('POST', `/api/contracts/${contractId}/complete`, tokens.vendor, { note: 'Patched' });
+await j('POST', `/api/contracts/${contractId}/approve`, tokens.staff);
+w = await openPage('#/agency', tokens.staff);
+[...w.document.querySelectorAll('.tabs button')].find((b) => b.textContent.startsWith('Closed')).click(); await sleep(400);
+[...w.document.querySelectorAll('.queue button')].find((b) => b.textContent.startsWith('Pothole')).click(); await sleep(500);
+const ac = w.document.querySelector('main').textContent;
+check('agency sees the subcontractor split on the paid contract', /of which to subcontractor Ridge Ave Concrete \(no fee\)\$1,000\.00/.test(ac) && /Prime contractor keeps\$3,950\.00/.test(ac), ac.slice(0, 300));
+
 console.log('Admin');
 w = await openPage('#/agency', tokens.admin);
 check('admin ledger shows coverage', /Smaller cities and towns/.test(w.document.querySelector('.money').textContent));
+const adm = w.document.querySelector('main').textContent;
+check('Stripe cost estimate with a net figure', /Stripe costs, estimated/.test(adm) && /Net to SAT\.ai/.test(adm) && w.document.querySelectorAll('h2 + .money, .money').length >= 2);
+check('subcontractor payout labeled in the ledger', /Subcontractor payout/.test(adm));
+check('no stray false/null text on the admin page', !/\bfalse\b|\bnull\b|undefined|NaN/.test(adm));
 
 server.close();
 console.log(`\n${pass} checks passed`);
