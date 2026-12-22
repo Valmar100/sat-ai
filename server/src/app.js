@@ -20,8 +20,9 @@ import { acceptBid, approveWork, finalizeFunding, fundContract, submitWork } fro
 import { verifyStripeSignature } from './payments.js';
 import { httpError } from './errors.js';
 import { DEMO_LOGINS } from './seed.js';
-import { CRIME_CATEGORIES } from './ai.js';
+import { CRIME_CATEGORIES, DRIVING_CATEGORIES } from './ai.js';
 import { validateCrimeForm } from './crimeform.js';
+import { DIRECTIONS, REPORTER_PLACES, ROAD_TYPES, validateDrivingForm } from './drivingform.js';
 import { buildPacket, checkPacketToken, packetToken, renderPacketPdf } from './packet.js';
 import { parseCsv } from './vendors.js';
 import { stripImageMetadata } from './metadata.js';
@@ -126,6 +127,8 @@ export function createApp(db) {
       trades: Object.entries(TRADE_LABELS).map(([key, label]) => ({ key, label })),
       map: { ...mapMeta(mapProvider, config), start: config.mapStart, streetsUrl: config.streetsUrl, sample: false },
       states: coverage, totals, sizeLabels: SIZE_LABELS, crimeTypes: CRIME_CATEGORIES.map((key) => ({ key, label: CATEGORIES[key].label })), pdf: true,
+      drivingTypes: DRIVING_CATEGORIES.map((key) => ({ key, label: CATEGORIES[key].label })), roadTypes: Object.entries(ROAD_TYPES).map(([key, label]) => ({ key, label })),
+      reporterPlaces: Object.entries(REPORTER_PLACES).map(([key, label]) => ({ key, label })), directions: DIRECTIONS,
       confidenceThreshold: config.confidenceThreshold, feeBps: config.feeBps,
       statusLabels: STATUS_LABELS, demoLogins: config.demo ? DEMO_LOGINS : undefined,
     });
@@ -251,10 +254,12 @@ export function createApp(db) {
     }
     if (!ctx.geo.resolve(lat, lng)) throw httpError(422, 'This location is outside the 50 states and DC, so no agency here can take it');
     let email = String(req.body.email || '').trim().slice(0, 200) || null;
-    const isCrime = req.body.kind === 'crime';
+    // Report a crime and Drivers report both build an evidence file for police; their forms share the crime_json column.
+    const kind = ['crime', 'driving'].includes(req.body.kind) ? req.body.kind : 'issue';
+    const isCrime = kind !== 'issue';
     let crimeForm = null;
     if (isCrime) {
-      const v = validateCrimeForm(req.body);
+      const v = kind === 'driving' ? validateDrivingForm(req.body) : validateCrimeForm(req.body);
       if (v.error) {
         for (const f of req.files || []) fs.rm(f.path, { force: true }, () => {});
         throw httpError(v.error.status, v.error.message, v.error.code);
@@ -280,7 +285,7 @@ export function createApp(db) {
     const id = db.transaction(() => {
       const r = db.prepare(`INSERT INTO incidents(code,reporter_email,description,address,lat,lng,location_precision,status,kind,crime_json,contact_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'received',?,?,?,?,?)`)
         .run(code, email, description, String(req.body.address || '').trim().slice(0, 200) || null, lat, lng, precision,
-          isCrime ? 'crime' : 'issue', crimeForm ? JSON.stringify(crimeForm.crime) : null, crimeForm?.contact ? JSON.stringify(crimeForm.contact) : null, now(), now());
+          kind, crimeForm ? JSON.stringify(crimeForm.crime) : null, crimeForm?.contact ? JSON.stringify(crimeForm.contact) : null, now(), now());
       const iid = r.lastInsertRowid;
       (req.files || []).forEach((f, i) => {
         db.prepare('INSERT INTO media(incident_id,kind,filename,mime,bytes,sha256,metadata) VALUES(?,?,?,?,?,?,?)').run(iid, f.mimetype.startsWith('video/') ? 'video' : 'image', f.filename, f.mimetype, f.size, hashes[i], metadata[i]);
@@ -297,7 +302,7 @@ export function createApp(db) {
   // The evidence file for a crime report, for the reporter and the agency (both hold the token).
   const packetFor = (req) => {
     const code = String(req.params.code).toUpperCase();
-    const inc = db.prepare("SELECT id FROM incidents WHERE code=? AND kind='crime'").get(code);
+    const inc = db.prepare("SELECT id FROM incidents WHERE code=? AND kind IN('crime','driving')").get(code);
     if (!inc || !checkPacketToken(code, req.query.t)) throw httpError(404, 'Evidence file not found');
     return buildPacket(db, inc.id);
   };
@@ -396,7 +401,7 @@ export function createApp(db) {
       media: db.prepare('SELECT kind, filename FROM media WHERE incident_id=?').all(inc.id).map((m) => ({ kind: m.kind, url: `/uploads/${m.filename}` })),
       events: db.prepare('SELECT type, message, created_at at FROM incident_events WHERE incident_id=? ORDER BY id').all(inc.id),
       bid_request: br, bids, contract,
-      crime: inc.kind === 'crime' ? {
+      crime: ['crime', 'driving'].includes(inc.kind) ? {
         ...JSON.parse(inc.crime_json), contact: inc.contact_json ? JSON.parse(inc.contact_json) : null, packet_token: packetToken(inc.code),
         delivered: db.prepare("SELECT 1 FROM incident_events WHERE incident_id=? AND type='delivered'").get(inc.id) != null,
       } : null,
@@ -511,7 +516,9 @@ export function createApp(db) {
         const get = (k) => (k in col ? (r[col[k]] || '').trim() : '');
         const st = get('state').toUpperCase(); const place = get('place'); const email = get('email');
         if (!/^\S+@\S+\.\S+$/.test(email)) { unmatched.push(`${place}, ${st}: bad email`); continue; }
-        const j = db.prepare("SELECT id FROM jurisdictions WHERE state=? AND name=? COLLATE NOCASE AND kind<>'state' ORDER BY population DESC LIMIT 1").get(st, place);
+        // A state name ("Pennsylvania") reaches the state's own offices, such as its state police.
+        const j = db.prepare("SELECT id FROM jurisdictions WHERE state=? AND name=? COLLATE NOCASE AND kind<>'state' ORDER BY population DESC LIMIT 1").get(st, place)
+          || db.prepare("SELECT id FROM jurisdictions WHERE state=? AND kind='state' AND (name=? COLLATE NOCASE OR name=? COLLATE NOCASE)").get(st, place, `State of ${place}`);
         const depts = j ? db.prepare('SELECT * FROM departments WHERE jurisdiction_id=?').all(j.id) : [];
         const d = get('office') ? depts.find((x) => x.name.toLowerCase() === get('office').toLowerCase()) : depts.find((x) => JSON.parse(x.categories).includes('theft'));
         if (!d) { unmatched.push(`${place}, ${st}`); continue; }

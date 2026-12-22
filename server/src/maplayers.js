@@ -3,7 +3,7 @@
 //
 // Problems map: one point per report, at its exact spot, because the problem is in a public place.
 //   Never shows the description, address, photos, reporter or report code.
-//   Leaves out crimes, housing complaints (often a private home), and reports without an exact location.
+//   Leaves out crimes, driving reports, housing complaints (often a private home), and reports without an exact location.
 // Crime map: never one point per report. Reports are counted in cells about 650 m across and shown
 //   only as counts by type for a period, with no times, addresses, descriptions or report types,
 //   so a single report cannot be traced to a home or to the person who sent it.
@@ -17,8 +17,11 @@ export const PERIODS = { '1d': 1, '7d': 7, '30d': 30 };
 
 export const isCrimeCat = (c) => Boolean(CATEGORIES[c]?.crime);
 
+// Driving reports (plates, vehicles, people's movements) never appear on either public map.
+export const isDrivingCat = (c) => Boolean(CATEGORIES[c]?.driving);
+
 export function issueVisible(inc) {
-  return inc.kind !== 'crime' && inc.category && !isCrimeCat(inc.category) && !ISSUE_HIDDEN.has(inc.category)
+  return inc.kind !== 'crime' && inc.kind !== 'driving' && inc.category && !isCrimeCat(inc.category) && !isDrivingCat(inc.category) && !ISSUE_HIDDEN.has(inc.category)
     && !ISSUE_SKIP_STATUS.has(inc.status) && inc.location_precision === 'gps' && Number.isFinite(inc.lat);
 }
 

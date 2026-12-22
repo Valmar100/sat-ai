@@ -383,11 +383,18 @@ const CATEGORIES = {
   vandalism:           { label: 'Vandalism or property damage', trade: null, crime: true },
   fraud:               { label: 'Fraud or scam',               trade: null, crime: true },
   other_crime:         { label: 'Other crime',                 trade: null, crime: true },
+  // Driving: sent from Drivers report to local police, state police or a transportation police force.
+  aggressive_driving:  { label: 'Aggressive or reckless driving', trade: null, driving: true },
+  impaired_driving:    { label: 'Possible drunk or drugged driving (DUI)', trade: null, driving: true },
+  wrong_way:           { label: 'Wrong-way driving',            trade: null, driving: true },
+  unsafe_driving:      { label: 'Other unsafe or illegal driving', trade: null, driving: true },
+  crash:               { label: 'Crash or accident',            trade: null, driving: true },
   housing_code:        { label: 'Housing or building code',    trade: null },
   other:               { label: 'Other issue',                 trade: null },
 };
 
 const CRIME_CATEGORIES = Object.keys(CATEGORIES).filter((k) => CATEGORIES[k].crime);
+const DRIVING_CATEGORIES = Object.keys(CATEGORIES).filter((k) => CATEGORIES[k].driving);
 
 const TRADE_LABELS = {
   paving: 'Paving and asphalt', electrical: 'Electrical', graffiti_removal: 'Graffiti removal',
@@ -472,7 +479,7 @@ function verify({ triage, mediaCount, precision, descriptionLength, duplicateOf,
   for (const n of triage.notes || []) reasons.push(n);
 
   let decision;
-  if (CATEGORIES[triage.category]?.crime) {
+  if (CATEGORIES[triage.category]?.crime || CATEGORIES[triage.category]?.driving) {
     decision = 'police';
     if (triage.emergency) reasons.unshift('Possible emergency: the reporter was told to call 911');
   } else if (triage.emergency) { decision = 'emergency'; reasons.unshift('Possible emergency: staff attention required'); }
@@ -764,6 +771,218 @@ function validateCrimeForm(b, nowMs = Date.now()) {
   };
 }
 
+// Who is sending: a formal (named, signed) report police can follow up on, or an anonymous tip, plus the
+// statement that it is true. Shared by Report a crime and Drivers report.
+function validateReporter(b) {
+  const fail = (status, message, code) => ({ error: { status, message, code } });
+  const clip = (v, n) => String(v || '').trim().slice(0, n) || null;
+  const reportType = b.report_type || (b.contact === 'yes' ? 'formal' : b.contact === 'no' ? 'anonymous' : '');
+  if (!['formal', 'anonymous'].includes(reportType)) return fail(400, 'Choose a formal report or an anonymous tip');
+  let contact = null; let email = null; let relationship = null; let signature = null;
+  if (reportType === 'formal') {
+    const name = clip(b.name, 120); const phone = clip(b.phone, 40); email = clip(b.email, 200);
+    if (!name) return fail(400, 'Add your full name for a formal report, or send an anonymous tip instead');
+    if (!phone && !email) return fail(400, 'Add a phone number or email so police can reach you');
+    if (email && !/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Check the email address');
+    relationship = ['victim', 'witness', 'other'].includes(b.relationship) ? b.relationship : null;
+    if (!relationship) return fail(400, 'Say whether you are the victim, a witness, or reporting for someone else');
+    signature = clip(b.signature, 120);
+    const same = (x) => String(x || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!signature || same(signature) !== same(name)) return fail(400, 'Sign by typing your full name exactly as above');
+    contact = { name, phone, email };
+  } else {
+    // Nothing that identifies the reporter is kept with the report or sent to police. The optional
+    // email is only for the reporter's own copy and is never put in the evidence file.
+    email = clip(b.confirm_email, 200);
+    if (email && !/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Check the email address');
+  }
+  if (b.attest !== 'yes') return fail(400, 'Confirm that the information is true before sending');
+  return { value: { reportType, contact, email, relationship, signature } };
+}
+
+// Drivers report: dangerous driving, DUI, wrong-way driving and crashes seen on city streets or highways.
+// Pure, so the in-browser preview uses it too.
+//
+// Safety comes first, so three things stop the form and point to 911 or to pulling over:
+//  - the driver is still on the road near you, or anyone is hurt or in danger (call 911);
+//  - a crash where anyone is hurt or a vehicle cannot be driven away (call 911: in Pennsylvania, 75 Pa.C.S. 3746
+//    requires telling police right away, and an online report does not do that);
+//  - the reporter is driving. Holding a phone while driving is against the law in Pennsylvania (75 Pa.C.S. 3316.1)
+//    and many other states, so the form is only for someone who has stopped, a passenger, or someone on foot.
+
+const ROAD_TYPES = {
+  local: 'City or town street',
+  highway: 'Highway, interstate or expressway',
+  toll: 'Toll road or turnpike',
+  bridge: 'Bridge or tunnel',
+};
+const REPORTER_PLACES = {
+  stopped: 'I was driving and have now pulled over or parked',
+  passenger: 'I am a passenger',
+  not_in_vehicle: 'I was walking, cycling or nearby, not in a vehicle',
+};
+const DIRECTIONS = ['northbound', 'southbound', 'eastbound', 'westbound'];
+
+// Suggests a road type from a road name, so people can confirm rather than guess. The person's choice wins.
+const TOLL = /\b(turnpike|tpke?|toll ?(road|way)|I-276|northeast extension|expressway authority)\b/i;
+const BRIDGE = /\b(bridge|tunnel)\b/i;
+const HIGHWAY = /\b(interstate|I-?\s?\d+|expressway|expy|freeway|fwy|parkway|pkwy|beltway|bypass|highway \d+|state route \d+|SR[- ]?\d+|US[- ]?\d+ (expressway|freeway))\b/i;
+function suggestRoadType(road) {
+  const r = String(road || '');
+  if (!r.trim()) return '';
+  if (TOLL.test(r)) return 'toll';
+  if (BRIDGE.test(r)) return 'bridge';
+  if (HIGHWAY.test(r)) return 'highway';
+  return 'local';
+}
+
+const CALL_911_DRIVING = 'If the driver is still on the road near you, or anyone is hurt or in danger, call 911 now. This site cannot send help, and reports here are not watched around the clock.';
+const CALL_911_CRASH = 'If anyone is hurt or a vehicle cannot be driven away, call 911 now. Police must be told right away (in Pennsylvania this is the law), and an online report does not do that.';
+const PULL_OVER = 'Please do not fill this in while driving. Pull over somewhere safe and stop first, or let a passenger send it. Holding a phone while driving is against the law in Pennsylvania and many other states.';
+
+function validateDrivingForm(b, nowMs = Date.now()) {
+  const fail = (status, message, code) => ({ error: { status, message, code } });
+  if (b.happening_now !== 'no') return fail(422, CALL_911_DRIVING, 'call_911');
+  if (!REPORTER_PLACES[b.reporter_place]) return fail(422, PULL_OVER, 'pull_over');
+  if (!DRIVING_CATEGORIES.includes(b.driving_type)) return fail(400, 'Choose what you saw');
+  if (b.driving_type === 'crash') {
+    if (b.injuries !== 'no' || b.towing !== 'no') return fail(422, CALL_911_CRASH, 'call_911');
+  }
+  if (!ROAD_TYPES[b.road_type]) return fail(400, 'Choose what kind of road it was');
+  const occurred = Date.parse(b.occurred_at || '');
+  if (!Number.isFinite(occurred)) return fail(400, 'Enter when it happened');
+  if (occurred > nowMs + 10 * 60 * 1000) return fail(400, 'The time it happened cannot be in the future');
+  const clip = (v, n) => String(v || '').trim().slice(0, n) || null;
+  const plate = String(b.plate || '').toUpperCase().replace(/[^A-Z0-9 -]/g, '').trim().slice(0, 12) || null;
+  const plateState = /^[A-Za-z]{2}$/.test(String(b.plate_state || '').trim()) ? String(b.plate_state).trim().toUpperCase() : null;
+  const direction = DIRECTIONS.includes(b.direction) ? b.direction : null;
+  const who = validateReporter(b);
+  if (who.error) return who;
+  const { reportType, contact, email, relationship, signature } = who.value;
+  return {
+    value: {
+      // Stored with the incident like a crime form, so the evidence file, tracker and police console reuse it.
+      crime: {
+        form: 'driving', type: b.driving_type, report_type: reportType, relationship, signature,
+        occurred_at: new Date(occurred).toISOString(), attested_at: new Date(nowMs).toISOString(),
+        road_type: b.road_type, road: clip(b.road, 120), direction,
+        vehicle: clip(b.vehicle, 300), plate, plate_state: plateState, transit_vehicle: b.transit_vehicle === 'yes',
+        reporter_place: b.reporter_place,
+        crash: b.driving_type === 'crash' ? { injuries: 'no', towing: 'no' } : null,
+      },
+      contact, email,
+    },
+  };
+}
+
+// Police who take Drivers reports: state police or highway patrol for each state, plus a few agencies with
+// their own roads (toll roads, bridges, transit). Pure, shared by the server seed and the in-browser preview.
+//
+// None of these agencies publishes an email address for driving reports, so every address here is a .test
+// placeholder and SAT.ai holds (saves) reports for them instead of emailing. Reporters see the agency's own phone
+// number or web page. An agency that confirms an intake address is connected the same way as police for crime
+// reports: platform admin -> Connect police and sheriff offices (CSV with an "office" column), which marks it verified.
+
+// Names are general knowledge, not checked one by one; agencies confirm their details at onboarding.
+const STATE_POLICE = {
+  AL: 'Alabama State Troopers (ALEA)', AK: 'Alaska State Troopers', AZ: 'Arizona Department of Public Safety (Highway Patrol)',
+  AR: 'Arkansas State Police', CA: 'California Highway Patrol', CO: 'Colorado State Patrol', CT: 'Connecticut State Police',
+  DE: 'Delaware State Police', FL: 'Florida Highway Patrol', GA: 'Georgia State Patrol', ID: 'Idaho State Police',
+  IL: 'Illinois State Police', IN: 'Indiana State Police', IA: 'Iowa State Patrol', KS: 'Kansas Highway Patrol',
+  KY: 'Kentucky State Police', LA: 'Louisiana State Police', ME: 'Maine State Police', MD: 'Maryland State Police',
+  MA: 'Massachusetts State Police', MI: 'Michigan State Police', MN: 'Minnesota State Patrol', MS: 'Mississippi Highway Patrol',
+  MO: 'Missouri State Highway Patrol', MT: 'Montana Highway Patrol', NE: 'Nebraska State Patrol', NV: 'Nevada State Police (Highway Patrol)',
+  NH: 'New Hampshire State Police', NJ: 'New Jersey State Police', NM: 'New Mexico State Police', NY: 'New York State Police',
+  NC: 'North Carolina State Highway Patrol', ND: 'North Dakota Highway Patrol', OH: 'Ohio State Highway Patrol',
+  OK: 'Oklahoma Highway Patrol', OR: 'Oregon State Police', PA: 'Pennsylvania State Police', RI: 'Rhode Island State Police',
+  SC: 'South Carolina Highway Patrol', SD: 'South Dakota Highway Patrol', TN: 'Tennessee Highway Patrol',
+  TX: 'Texas Department of Public Safety (Highway Patrol)', UT: 'Utah Highway Patrol', VT: 'Vermont State Police',
+  VA: 'Virginia State Police', WA: 'Washington State Patrol', WV: 'West Virginia State Police', WI: 'Wisconsin State Patrol',
+  WY: 'Wyoming Highway Patrol',
+};
+// Contact details read on the agency's own site (December 2026). Others are left empty until they onboard.
+const STATE_POLICE_CONTACTS = {
+  PA: { phone: null, report_url: 'https://www.pa.gov/agencies/psp/contact-psp/psp-troop-directory' },
+};
+// Hawaii has no state highway patrol and DC is policed by its own Metropolitan Police: highway reports there go local.
+
+// In Pennsylvania, the State Police patrol municipalities that have no police department of their own
+// (county sheriffs there mostly serve the courts). Elsewhere such places fall back to the county sheriff.
+const STATE_POLICE_COVERS_TOWNS = new Set(['PA']);
+
+const near = (lat, lng, km) => ({ lat, lng, km });
+
+// Checked in this order. A rule matches on any of: road (name pattern), near (circles, for bridges),
+// roadTypeAlone (the road type by itself), counties (with roadTypes), transit (the reporter says it was a public bus, trolley or train).
+// Phones and pages were read on each agency's own site in December 2026 (see README "Drivers report").
+const SPECIAL_AGENCIES = [
+  {
+    key: 'pa_septa_police', states: ['PA'], name: 'SEPTA Transit Police',
+    transit: true, counties: ['Philadelphia', 'Bucks', 'Chester', 'Delaware', 'Montgomery'],
+    phone: '215-580-8111 (emergencies on SEPTA); text a tip to 215-234-1911', report_url: 'https://go.elerts.com/septa',
+    why: 'The report is about a SEPTA vehicle, so it goes to SEPTA Transit Police',
+  },
+  {
+    key: 'drpa_police', states: ['PA', 'NJ'], name: 'Delaware River Port Authority Police',
+    road: /\b(ben(jamin)? franklin|walt whitman|betsy ross|commodore barry) bridge\b/i,
+    near: [near(39.9531, -75.1340, 1.6), near(39.9059, -75.1290, 1.6), near(39.9873, -75.0574, 1.4), near(39.8281, -75.3762, 1.6)],
+    roadTypes: ['bridge'],
+    phone: 'Ben Franklin Bridge (856) 968-3301, Walt Whitman Bridge (215) 218-3701, Betsy Ross Bridge (856) 317-5901, Commodore Barry Bridge (856) 241-4801',
+    report_url: 'https://www.drpa.org/police/',
+    why: 'This is on a Delaware River Port Authority bridge, so it goes to DRPA Police',
+  },
+  {
+    key: 'pa_turnpike_troop_t', states: ['PA'], name: 'Pennsylvania State Police, Troop T (Pennsylvania Turnpike)',
+    // Nearly every toll road in Pennsylvania is the Turnpike (DRPA's toll bridges are matched above).
+    road: /\b(turnpike|tpke?|I-276|northeast extension)\b/i, roadTypes: ['toll'], roadTypeAlone: true,
+    phone: '*11 from a phone on the Turnpike', report_url: 'https://www.pa.gov/agencies/psp/contact-psp/psp-troop-directory/troop-t',
+    why: 'The Pennsylvania Turnpike is patrolled by State Police Troop T',
+  },
+  {
+    key: 'pa_troop_k_philadelphia', states: ['PA'], name: 'Pennsylvania State Police, Troop K (Philadelphia station)',
+    counties: ['Philadelphia'], roadTypes: ['highway'],
+    phone: '215-452-5216', report_url: 'https://www.pa.gov/agencies/psp/contact-psp/psp-troop-directory/troop-k',
+    why: 'Interstates and expressways in Philadelphia are patrolled by State Police Troop K',
+  },
+];
+
+const statePoliceKey = (code) => `state_police_${code.toLowerCase()}`;
+
+// Adds the traffic police departments to a catalog (from buildCatalog). They go after every other department,
+// so the ids of existing departments never change. Each sits under its state's jurisdiction.
+function trafficDepartments(cat) {
+  let did = cat.departments.reduce((m, d) => Math.max(m, d.id), 0);
+  const out = [];
+  const stateRow = (code) => cat.states.find((s) => s.state === code);
+  for (const s of cat.states) {
+    if (!STATE_POLICE[s.state]) continue;
+    out.push({ id: ++did, jurisdiction_id: s.id, name: STATE_POLICE[s.state], email: `statepolice@${s.state.toLowerCase()}.sat-ai-demo.test`, categories: DRIVING_CATEGORIES, procurement_threshold_cents: 0, verified: 0, phone: STATE_POLICE_CONTACTS[s.state]?.phone || null, report_url: STATE_POLICE_CONTACTS[s.state]?.report_url || null, traffic_key: statePoliceKey(s.state) });
+  }
+  for (const a of SPECIAL_AGENCIES) {
+    const s = stateRow(a.states[0]);
+    if (!s) continue;
+    out.push({ id: ++did, jurisdiction_id: s.id, name: a.name, email: `${a.key.replace(/_/g, '-')}@sat-ai-demo.test`, categories: DRIVING_CATEGORIES, procurement_threshold_cents: 0, verified: 0, phone: a.phone, report_url: a.report_url, traffic_key: a.key });
+  }
+  cat.departments.push(...out);
+  return out;
+}
+
+function matchSpecialAgency({ state, place, county, lat, lng, roadType, roadText, transit }) {
+  const countyName = String(county?.name || '').replace(/ (County|Parish|Borough)$/i, '');
+  for (const a of SPECIAL_AGENCIES) {
+    if (!a.states.includes(state)) continue;
+    // A county, or a city with the same name and limits (Philadelphia). The place dataset's county for a big
+    // city can be a neighbor's, so the city's own name counts too.
+    const inCounty = !a.counties || a.counties.includes(countyName) || (place?.kind === 'city' && a.counties.includes(place.name));
+    if (a.transit) { if (transit && inCounty) return a; continue; }
+    if (a.road && a.road.test(roadText)) return a;
+    if (a.near && (!a.roadTypes || a.roadTypes.includes(roadType)) && a.near.some((c) => haversineKm(lat, lng, c.lat, c.lng) <= c.km)) return a;
+    if (a.roadTypeAlone && a.roadTypes.includes(roadType)) return a;
+    if (a.counties && !a.road && !a.near && a.roadTypes?.includes(roadType) && inCounty) return a;
+  }
+  return null;
+}
+
 // Police and sheriff email addresses from public, openly licensed sources.
 //   OpenStreetMap (ODbL 1.0): amenity=police features tagged email or contact:email
 //   Wikidata (CC0): items with an email address (P968) and coordinates (P625)
@@ -972,8 +1191,11 @@ const PERIODS = { '1d': 1, '7d': 7, '30d': 30 };
 
 const isCrimeCat = (c) => Boolean(CATEGORIES[c]?.crime);
 
+// Driving reports (plates, vehicles, people's movements) never appear on either public map.
+const isDrivingCat = (c) => Boolean(CATEGORIES[c]?.driving);
+
 function issueVisible(inc) {
-  return inc.kind !== 'crime' && inc.category && !isCrimeCat(inc.category) && !ISSUE_HIDDEN.has(inc.category)
+  return inc.kind !== 'crime' && inc.kind !== 'driving' && inc.category && !isCrimeCat(inc.category) && !isDrivingCat(inc.category) && !ISSUE_HIDDEN.has(inc.category)
     && !ISSUE_SKIP_STATUS.has(inc.status) && inc.location_precision === 'gps' && Number.isFinite(inc.lat);
 }
 
@@ -1165,6 +1387,7 @@ function setStatus(inc, status, type, message) { inc.status = status; inc.update
 const CAT = buildCatalog(GEODATA, POLYGONS);
 applyPublicContacts(CAT, POLICE_CONTACTS.contacts || []);
 connectDemoPolice(CAT);
+trafficDepartments(CAT);
 for (const d of CAT.departments) if (d.public_email_source) d.optout_token = (() => { const a = new Uint8Array(12); crypto.getRandomValues(a); return [...a].map((x) => x.toString(16).padStart(2, '0')).join(''); })();
 db.jurisdictions = CAT.jurisdictions;
 db.departments = CAT.departments;
@@ -1209,6 +1432,29 @@ function routeIt({ lat, lng, category, text }) {
       if (department) return { jurisdiction: j, department, reason: why(j, department) };
     }
   }
+  return null;
+}
+// Same rules as server/src/drivingroute.js, over the in-memory data.
+function routeDriving({ lat, lng, roadType, road, address, transit }) {
+  const hit = GEO.resolve(lat, lng);
+  if (!hit) return null;
+  const place = hit.place || null;
+  const county = hit.countyId ? find(db.jurisdictions, hit.countyId) : null;
+  const state = hit.state;
+  const byKey = (k) => db.departments.find((d) => d.traffic_key === k) || null;
+  const policeIn = (j) => (j ? (deptsByJur.get(j.id) || []).find((d) => !d.traffic_key && d.categories.includes('theft')) || null : null);
+  const out = (department, jurisdiction, reason) => ({ department, jurisdiction, reason });
+  const special = matchSpecialAgency({ state: state.state, place, county, lat, lng, roadType, roadText: `${road || ''} ${address || ''}`, transit });
+  const sd = special && byKey(special.key);
+  if (sd) return out(sd, state, special.why);
+  const statePolice = byKey(statePoliceKey(state.state));
+  if (['highway', 'toll', 'bridge'].includes(roadType) && statePolice) return out(statePolice, state, `Highways, toll roads and bridges in ${state.name.replace(/^State of /, '')} are patrolled by the ${statePolice.name}`);
+  const local = policeIn(place);
+  if (local) return out(local, place, `Streets in ${placeLabel(place)} are patrolled by ${local.name}`);
+  if (statePolice && STATE_POLICE_COVERS_TOWNS.has(state.state)) return out(statePolice, state, `${place ? placeLabel(place) : 'This spot'} has no police department of its own, so the ${statePolice.name} patrol it`);
+  const sheriff = policeIn(county);
+  if (sheriff) return out(sheriff, county, `${place ? `${place.name} has no police department of its own` : 'This spot is outside city and town limits'}, so it goes to ${sheriff.name}, ${county.name}`);
+  if (statePolice) return out(statePolice, state, `No local police were found here, so it goes to the ${statePolice.name}`);
   return null;
 }
 function matchVendors(trade, lat, lng, limit = 25) {
@@ -1280,13 +1526,16 @@ async function processIncident(inc) {
   await sleep(900); // paced so the live tracker is visible; the real server does this in milliseconds
   const text = `${inc.description} ${inc.address || ''}`;
   let t = heuristicTriage(text);
-  const crimeForm = inc.kind === 'crime' ? inc.crime_json : null;
-  if (crimeForm) t = { ...t, category: crimeForm.type, confidence: 1, source: 'reporter', notes: [...t.notes, 'Crime type chosen by the reporter'] };
+  const crimeForm = ['crime', 'driving'].includes(inc.kind) ? inc.crime_json : null;
+  const driving = inc.kind === 'driving';
+  if (crimeForm) t = { ...t, category: crimeForm.type, confidence: 1, source: 'reporter', notes: [...t.notes, driving ? 'Report type chosen by the reporter' : 'Crime type chosen by the reporter'] };
   Object.assign(inc, { category: t.category, severity: t.severity, ai_confidence: t.confidence, emergency: t.emergency ? 1 : 0, updated_at: now() });
   if (!crimeForm) addEvent(inc.id, 'triaged', `AI triage: ${CATEGORIES[t.category].label}, severity ${t.severity} of 5, ${Math.round(t.confidence * 100)}% confidence`);
-  const isCrime = Boolean(CATEGORIES[t.category].crime);
+  const isCrime = Boolean(CATEGORIES[t.category].crime || CATEGORIES[t.category].driving);
   await sleep(800);
-  const r = routeIt({ lat: inc.lat, lng: inc.lng, category: t.category, text });
+  const r = driving
+    ? routeDriving({ lat: inc.lat, lng: inc.lng, roadType: crimeForm.road_type, road: crimeForm.road, address: inc.address, transit: crimeForm.transit_vehicle })
+    : routeIt({ lat: inc.lat, lng: inc.lng, category: t.category, text });
   if (!r) { inc.decision = 'unrouted'; setStatus(inc, 'unrouted', 'unrouted', 'This location is not covered by a participating agency yet'); return; }
   Object.assign(inc, { jurisdiction_id: r.jurisdiction.id, department_id: r.department.id });
   const where = r.jurisdiction.kind === 'state' ? '' : `, ${placeLabel(r.jurisdiction)}`;
@@ -1321,8 +1570,15 @@ function buildPacket(inc) {
   const dept = inc.department_id ? find(db.departments, inc.department_id) : null;
   const place = jur ? placeLabel(jur) : null;
   const anonymous = crime.report_type === 'anonymous' || (!crime.report_type && !inc.contact_json);
+  const driving = inc.kind === 'driving' || crime.form === 'driving';
   return {
-    code: inc.code, submitted_at: inc.created_at, type: CATEGORIES[inc.category]?.label || 'Crime report',
+    code: inc.code, submitted_at: inc.created_at, type: CATEGORIES[inc.category]?.label || CATEGORIES[crime.type]?.label || (driving ? 'Drivers report' : 'Crime report'),
+    driving, title: driving ? 'Drivers report' : 'Resident crime report',
+    road: driving ? {
+      type: ROAD_TYPES[crime.road_type] || null, name: crime.road || null, direction: crime.direction || null,
+      vehicle: crime.vehicle || null, plate: crime.plate ? `${crime.plate}${crime.plate_state ? ` (${crime.plate_state})` : ''}` : null,
+      transit: Boolean(crime.transit_vehicle), reporter_place: REPORTER_PLACES[crime.reporter_place] || null,
+    } : null,
     report_type: anonymous ? 'anonymous' : 'formal', report_label: anonymous ? 'Anonymous tip' : 'Formal resident report (named and signed)',
     relationship: crime.relationship || null, signature: crime.signature || null,
     occurred_at: crime.occurred_at || null, attested_at: crime.attested_at || null, place,
@@ -1337,12 +1593,13 @@ const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { dateStyl
 function deliverPacket(inc, department, urgent) {
   const p = buildPacket(inc);
   if (urgent) addEvent(inc.id, 'review', 'Your description sounds urgent. If anyone is in danger now, call 911');
-  const body = [`SAT.ai evidence file ${p.code}: ${p.report_label}`, p.disclaimer, '', `Type: ${p.type}`, `When it happened: ${fmtWhen(p.occurred_at)}`, `Where: ${[p.address, p.place].filter(Boolean).join(', ')}`, '', p.description,
+  const roadRows = p.road ? [`Road: ${[p.road.name, p.road.type, p.road.direction].filter(Boolean).join(', ') || 'Not given'}`, `Vehicle: ${[p.road.vehicle, p.road.transit ? 'public transit vehicle' : null].filter(Boolean).join(', ') || 'Not given'}`, `License plate: ${p.road.plate || 'Not given'}`, `Where the reporter was: ${p.road.reporter_place || 'Not given'}`] : [];
+  const body = [`SAT.ai evidence file ${p.code}: ${p.driving ? 'Drivers report, ' : ''}${p.report_label}`, p.disclaimer, '', `Type: ${p.type}`, `When it happened: ${fmtWhen(p.occurred_at)}`, ...roadRows, `Where: ${[p.address, p.place].filter(Boolean).join(', ')}`, '', p.description,
     p.property ? `Taken or damaged: ${p.property}${p.value ? ` (${p.value})` : ''}` : '', p.suspect ? `People or vehicles: ${p.suspect}` : '',
     `Reporter: ${reporterLine(p)}`,
     `${p.media.length} photo or video file${p.media.length === 1 ? '' : 's'} attached, with SHA-256 fingerprints${p.media.length ? `: ${p.media.map((m, i) => `${i + 1}. ${metadataNote(m)}`).join('; ')}` : ''}.`].filter((x) => x !== '').join('\n');
   const attachments = [`sat-ai-evidence-${p.code}.pdf`];
-  const status = sendMail({ to: department.email, department, kind: 'police_packet', attachments, subject: `${urgent ? 'URGENT ' : ''}${p.anonymous ? 'Anonymous tip' : 'Formal resident report'} with evidence: ${p.type} (${p.code}). Not an official police report`, body });
+  const status = sendMail({ to: department.email, department, kind: 'police_packet', attachments, subject: `${urgent ? 'URGENT ' : ''}${p.driving ? 'Drivers report, ' : ''}${p.anonymous ? 'Anonymous tip' : 'Formal resident report'} with evidence: ${p.type} (${p.code}). Not an official police report`, body });
   const files = p.media.length ? ` with ${p.media.length} attached file${p.media.length === 1 ? '' : 's'}` : '';
   if (status === 'held_unverified') setStatus(inc, 'forwarded', 'held', `Saved for ${p.department}. This department has not confirmed an email address with SAT.ai yet, so nothing was emailed. For an official report or a case number, contact the department directly`);
   else if (status === 'held_opted_out') setStatus(inc, 'forwarded', 'held', `Saved for ${p.department}. This office asked SAT.ai not to email it. For an official report or a case number, contact the department directly`);
@@ -1359,7 +1616,8 @@ function buildTracker(code) {
   const have = new Set(events.map((e) => e.type));
   const terminal = ['duplicate', 'rejected', 'unrouted'].includes(inc.status) ? inc.status : null;
   const contractorPath = Boolean(inc.category && CATEGORIES[inc.category]?.trade);
-  const crimePath = inc.kind === 'crime';
+  const crimePath = inc.kind === 'crime' || inc.kind === 'driving';
+  const drivingPath = inc.kind === 'driving';
   const held = crimePath && have.has('held') && !have.has('delivered');
   const keys = crimePath ? ['received', 'routed', 'delivered', 'resolved']
     : contractorPath ? ['received', 'triaged', 'routed', 'bidding', 'awarded', 'funded', 'completed', 'paid'] : ['received', 'triaged', 'routed', 'resolved'];
@@ -1369,7 +1627,7 @@ function buildTracker(code) {
     let state = done ? 'done' : 'todo';
     if (!done && key === 'delivered' && held) state = 'held';
     else if (!done && !currentSet && !terminal && !held) { state = 'current'; currentSet = true; }
-    return { key, label: (crimePath ? CRIME_STEP_LABELS : STEP_LABELS)[key], state };
+    return { key, label: (drivingPath ? { ...CRIME_STEP_LABELS, routed: 'Matched to the police for that road' } : crimePath ? CRIME_STEP_LABELS : STEP_LABELS)[key], state };
   });
   const mediaRows = db.media.filter((m) => m.incident_id === inc.id);
   const c = db.contracts.find((x) => x.incident_id === inc.id);
@@ -1381,7 +1639,7 @@ function buildTracker(code) {
     category: inc.category, category_label: inc.category ? CATEGORIES[inc.category].label : null, severity: inc.severity, emergency: !!inc.emergency,
     address: inc.address, jurisdiction: jur && placeLabel(jur), department: dept?.name, created_at: inc.created_at, updated_at: inc.updated_at,
     media: crimePath ? [] : mediaRows.map((m) => ({ kind: m.kind, url: m.url })), steps, events,
-    crime: crimePath, held, evidence_count: mediaRows.length, report_type: crimePath ? inc.crime_json?.report_type || null : null,
+    crime: crimePath, driving: drivingPath, held, evidence_count: mediaRows.length, report_type: crimePath ? inc.crime_json?.report_type || null : null,
     department_phone: crimePath ? dept?.phone || null : null, department_report_url: crimePath ? dept?.report_url || null : null,
     bidding: br ? { open: br.status === 'open', bids: db.bids.filter((b) => b.bid_request_id === br.id).length } : null,
     contract: c && { vendor_name: find(db.vendors, c.vendor_id).name, amount_cents: c.amount_cents, fee_cents: c.fee_cents, vendor_net_cents: c.vendor_net_cents, status: c.status },
@@ -1470,6 +1728,8 @@ on('GET', '/api/meta', () => ({
   trades: Object.entries(TRADE_LABELS).map(([key, label]) => ({ key, label })),
   map: { google: null, start: [39.985, -75.145, 11], streetsUrl: 'streets', sample: true },
   states: COVERAGE, totals: TOTALS, sizeLabels: SIZE_LABELS, crimeTypes: CRIME_CATEGORIES.map((key) => ({ key, label: CATEGORIES[key].label })), pdf: false,
+  drivingTypes: DRIVING_CATEGORIES.map((key) => ({ key, label: CATEGORIES[key].label })), roadTypes: Object.entries(ROAD_TYPES).map(([key, label]) => ({ key, label })),
+  reporterPlaces: Object.entries(REPORTER_PLACES).map(([key, label]) => ({ key, label })), directions: DIRECTIONS,
   confidenceThreshold: config.confidenceThreshold, feeBps: config.feeBps, statusLabels: STATUS_LABELS, demoLogins: DEMO_LOGINS,
 }));
 const placeLists = new Map();
@@ -1507,14 +1767,15 @@ on('POST', '/api/incidents', async ({ body }) => {
   if (!GEO.resolve(lat, lng)) throw E(422, 'This location is outside the 50 states and DC, so no agency here can take it');
   const files = (body.files || []).slice(0, 6);
   if (files.some((f) => !MIMES.includes(f.type))) throw E(415, 'Only JPEG, PNG, WebP, HEIC photos and MP4, MOV, WebM videos are accepted');
-  const isCrime = body.kind === 'crime';
+  const kind = ['crime', 'driving'].includes(body.kind) ? body.kind : 'issue';
+  const isCrime = kind !== 'issue';
   let crimeForm = null; let reporterEmail = String(body.email || '').trim() || null;
   if (isCrime) {
-    const v = validateCrimeForm(body);
+    const v = kind === 'driving' ? validateDrivingForm(body) : validateCrimeForm(body);
     if (v.error) throw E(v.error.status, v.error.message, v.error.code);
     crimeForm = v.value; reporterEmail = v.value.email;
   }
-  const inc = { id: nid('i'), code: newCode(), reporter_email: reporterEmail, kind: isCrime ? 'crime' : 'issue', crime_json: crimeForm?.crime || null, contact_json: crimeForm?.contact || null, description, address: String(body.address || '').trim().slice(0, 200) || null, lat, lng, location_precision: precision,
+  const inc = { id: nid('i'), code: newCode(), reporter_email: reporterEmail, kind, crime_json: crimeForm?.crime || null, contact_json: crimeForm?.contact || null, description, address: String(body.address || '').trim().slice(0, 200) || null, lat, lng, location_precision: precision,
     category: null, severity: null, ai_confidence: null, verify_score: null, decision: null, status: 'received', jurisdiction_id: null, department_id: null, duplicate_of: null, emergency: 0, triage_json: null, created_at: now(), updated_at: now() };
   db.incidents.push(inc);
   const anonymous = crimeForm?.crime.report_type === 'anonymous';
@@ -1542,7 +1803,7 @@ on('POST', '/api/incidents', async ({ body }) => {
   return [201, { code: inc.code, tracker_url: `#/track/${inc.code}`, packet_token: inc.packet_token }];
 });
 on('GET', '/api/incidents/:code/packet', ({ params, query }) => {
-  const inc = db.incidents.find((i) => i.code === String(params.code).toUpperCase() && i.kind === 'crime');
+  const inc = db.incidents.find((i) => i.code === String(params.code).toUpperCase() && (i.kind === 'crime' || i.kind === 'driving'));
   if (!inc || !query.t || query.t !== inc.packet_token) throw E(404, 'Evidence file not found');
   return buildPacket(inc);
 });
@@ -1594,7 +1855,7 @@ on('GET', '/api/agency/incidents/:id', ({ params, user }) => {
     ledger: c ? db.ledger.filter((l) => l.contract_id === c.id) : [], department: find(db.departments, inc.department_id),
     departments: db.departments.filter((d) => d.jurisdiction_id === inc.jurisdiction_id).map((d) => ({ id: d.id, name: d.name })),
     default_budget_cents: inc.category ? CATEGORIES[inc.category].est?.[1] ?? null : null,
-    crime: inc.kind === 'crime' ? { ...inc.crime_json, contact: inc.contact_json, packet_token: inc.packet_token, delivered: db.events.some((e) => e.incident_id === inc.id && e.type === 'delivered') } : null,
+    crime: inc.kind === 'crime' || inc.kind === 'driving' ? { ...inc.crime_json, contact: inc.contact_json, packet_token: inc.packet_token, delivered: db.events.some((e) => e.incident_id === inc.id && e.type === 'delivered') } : null,
   };
 }, ['agency']);
 on('POST', '/api/agency/incidents/:id/approve', async ({ params, body, user }) => {
@@ -2855,7 +3116,7 @@ function liveMap(layer, onPick) {
 }
 
 // ---------- header ----------
-const NAV = [['#/report', 'Report a problem'], ['#/crime', 'Report a crime'], ['#/track', 'Track a report'], ['#/directory', 'Contractor directory'], ['#/agency', 'For agencies'], ['#/vendor', 'For contractors']];
+const NAV = [['#/report', 'Report a problem'], ['#/crime', 'Report a crime'], ['#/drivers', 'Drivers report'], ['#/track', 'Track a report'], ['#/directory', 'Contractor directory'], ['#/agency', 'For agencies'], ['#/vendor', 'For contractors']];
 function renderHeader() {
   const here = __hash().split('/').slice(0, 2).join('/') || '#/report';
   topEl.replaceChildren(h('div', { class: 'shell' },
@@ -2874,7 +3135,7 @@ async function route() {
   renderHeader();
   const [, page, arg, arg2] = __hash().split('/');
   try {
-    const view = { report: viewReport, crime: viewCrime, evidence: viewEvidence, track: viewTrack, directory: viewDirectory, agency: viewAgency, vendor: viewVendor }[page || 'report'] || viewReport;
+    const view = { report: viewReport, crime: viewCrime, drivers: viewDrivers, evidence: viewEvidence, track: viewTrack, directory: viewDirectory, agency: viewAgency, vendor: viewVendor }[page || 'report'] || viewReport;
     await view(arg, arg2);
   } catch (e) {
     mount(h('div', { class: 'shell page' }, notice(e.message || 'Something went wrong', 'error')));
@@ -2944,7 +3205,7 @@ function viewReport() {
   mount(demo, h('div', { class: 'shell page split' },
     h('section', { class: 'sign', 'aria-labelledby': 'h1' },
       h('h1', { id: 'h1' }, 'Report a problem. Watch it get fixed.'),
-      h('p', {}, 'Potholes, dead streetlights, graffiti, dumping, broken equipment. Tell us what you see. For theft, a break-in or another crime, use ', h('a', { href: '#/crime', class: 'on-sign' }, 'Report a crime'), '.'),
+      h('p', {}, 'Potholes, dead streetlights, graffiti, dumping, broken equipment. Tell us what you see. For theft, a break-in or another crime, use ', h('a', { href: '#/crime', class: 'on-sign' }, 'Report a crime'), '. For dangerous driving or a crash, use ', h('a', { href: '#/drivers', class: 'on-sign' }, 'Drivers report'), '.'),
       h('ul', { class: 'route' },
         h('li', {}, 'You describe it and add a photo or video.'),
         h('li', {}, 'AI sorts it and sends it to the right city, county or state office.'),
@@ -3117,6 +3378,181 @@ function viewCrime() {
   cleanup = crimeMap.destroy;
 }
 
+// ---------- drivers report ----------
+// For bad, reckless, drunk or wrong-way driving and crashes, sent to the police for that road: city or town
+// police, the state police or highway patrol, or a toll road, bridge or transit police force. Never while driving.
+const MOVING_MPS = 4.5; // about 10 mph: faster than walking or cycling slowly
+function viewDrivers() {
+  const loc = { lat: null, lng: null, moving: false };
+  const meta = store.meta;
+  const stop = h('div', { 'aria-live': 'assertive' });
+  const rest = h('div', { hidden: true });
+  const call911 = (title, text) => h('div', { class: 'call911', role: 'alert' }, h('strong', {}, title), h('p', {}, text),
+    h('p', {}, h('a', { class: 'btn', href: 'tel:911' }, 'Call 911')));
+  const pullOver = () => h('div', { class: 'call911', role: 'alert' }, h('strong', {}, 'Please don\u2019t use your phone while driving.'),
+    h('p', {}, 'Pull over somewhere safe and stop first, or hand the phone to a passenger. Holding a phone while driving is against the law in Pennsylvania and many other states.'),
+    h('p', {}, 'If the driver is a danger to others right now, call 911 hands-free or once you have stopped.'));
+  const gate = () => {
+    const where = radioValue(placeQ, 'rplace'); const now = radioValue(nowQ, 'dnow');
+    let block = null;
+    if (where === 'driving') block = pullOver();
+    else if (now === 'yes') block = call911('Call 911 now.', 'This site cannot send help, and reports here are not watched around the clock. Tell 911 where you are, which way the vehicle is going, and what it looks like. Do not follow it.');
+    else if (type.value === 'crash' && (radioValue(crashQ, 'hurt') === 'yes' || radioValue(crashQ, 'tow') === 'yes')) block = call911('Call 911 now.', 'When anyone is hurt or a vehicle cannot be driven away, police must be told right away (in Pennsylvania this is the law), and an online report does not do that.');
+    else if (loc.moving && where === 'stopped') block = pullOver();
+    stop.replaceChildren(block || '');
+    rest.hidden = !(where && where !== 'driving' && now === 'no');
+    crashQ.hidden = type.value !== 'crash';
+    send.disabled = Boolean(block);
+  };
+  const placeQ = h('fieldset', {}, h('legend', {}, 'Where are you right now?'),
+    radios('rplace', [['driving', 'I am driving right now'], ...meta.reporterPlaces.map((p) => [p.key, p.label])], gate));
+  const nowQ = h('fieldset', {}, h('legend', {}, 'Is the driver still on the road near you, or is anyone hurt or in danger?'),
+    radios('dnow', [['yes', 'Yes'], ['no', 'No, it is over and no one is in danger']], gate));
+  const type = select([['', 'Choose one'], ...meta.drivingTypes.map((t) => [t.key, t.label])], '', { id: 'd-type', onchange: gate });
+  const crashQ = h('div', { hidden: true },
+    h('fieldset', {}, h('legend', {}, 'Was anyone hurt?'), radios('hurt', [['yes', 'Yes, or I am not sure'], ['no', 'No']], gate)),
+    h('fieldset', {}, h('legend', {}, 'Does any vehicle need to be towed?'), radios('tow', [['yes', 'Yes, or I am not sure'], ['no', 'No, every vehicle could be driven away']], gate)));
+  const pad = (n) => String(n).padStart(2, '0');
+  const d0 = new Date(); const nowLocal = `${d0.getFullYear()}-${pad(d0.getMonth() + 1)}-${pad(d0.getDate())}T${pad(d0.getHours())}:${pad(d0.getMinutes())}`;
+  const occurred = h('input', { id: 'd-occurred', type: 'datetime-local', max: nowLocal, value: nowLocal });
+  const road = h('input', { id: 'd-road', maxlength: 120, placeholder: 'For example: I-95 near exit 22, or Broad St at Girard Ave' });
+  const roadType = select([['', 'Choose one'], ...meta.roadTypes.map((t) => [t.key, t.label])], '', { id: 'd-roadtype' });
+  const roadHint = h('p', { class: 'hint', role: 'status' }, 'This decides which police get it: city or town police, the state police, or a toll road, bridge or transit police force.');
+  road.addEventListener('input', () => {
+    const g = suggestRoadType(road.value);
+    if (g && !roadType.dataset.picked) roadType.value = g;
+  });
+  roadType.addEventListener('change', () => { roadType.dataset.picked = '1'; });
+  const direction = select([['', 'Not sure'], ...meta.directions.map((d) => [d, d[0].toUpperCase() + d.slice(1)])], '', { id: 'd-dir' });
+  const vehicle = h('input', { id: 'd-vehicle', maxlength: 300, placeholder: 'For example: silver Honda Civic with a dented rear bumper' });
+  const plate = h('input', { id: 'd-plate', maxlength: 12, autocomplete: 'off', autocapitalize: 'characters' });
+  const plateState = select([['', 'State'], ...meta.states.map((s) => [s.code, s.code])], '', { id: 'd-plate-state' });
+  const transit = h('input', { type: 'checkbox', id: 'd-transit' });
+  const desc = h('textarea', { id: 'd-desc', maxlength: 2000, placeholder: 'For example: A pickup truck weaved across all three lanes at high speed, tailgated cars and nearly hit a motorcycle.' });
+  const files = h('input', { type: 'file', id: 'd-media', accept: 'image/*,video/*', multiple: true });
+  const locStatus = h('span', { class: 'hint', role: 'status' }, 'Not shared yet');
+  const picker = placePicker('dloc');
+  const address = h('input', { id: 'd-address', maxlength: 200, placeholder: 'Nearest cross street, exit or landmark' });
+  const typeBox = h('div');
+  const name = h('input', { id: 'd-name', maxlength: 120, autocomplete: 'name' });
+  const phone = h('input', { id: 'd-phone', maxlength: 40, type: 'tel', autocomplete: 'tel' });
+  const email = h('input', { id: 'd-email', maxlength: 200, type: 'email', autocomplete: 'email' });
+  const relationship = select([['', 'Choose one'], ['victim', 'It happened to me or my vehicle'], ['witness', 'I saw it happen'], ['other', 'I am reporting for someone else']], '', { id: 'd-rel' });
+  const signature = h('input', { id: 'd-sign', maxlength: 120, autocomplete: 'off' });
+  const confirmEmail = h('input', { id: 'd-confirm', maxlength: 200, type: 'email', autocomplete: 'off' });
+  const choice = (value, title, text) => h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'drtype', value, onchange: () => showType() }), h('span', {}, h('strong', {}, title), h('small', {}, text)));
+  const rtype = h('fieldset', {}, h('legend', {}, 'How do you want to send it?'),
+    h('div', { class: 'choices' },
+      choice('formal', 'Formal report', 'With your name and contact details, signed by you. Police can follow up with you.'),
+      choice('anonymous', 'Anonymous tip', 'No name or contact details. Police cannot reach you or tell you the outcome.')));
+  function showType() {
+    const t = radioValue(rtype, 'drtype');
+    typeBox.replaceChildren(...(t === 'formal'
+      ? [field('Your full name', name), h('div', { class: 'two' }, field('Phone', phone), field('Email', email)),
+        h('p', { class: 'hint' }, 'Add a phone number, an email, or both. They go to police only, never on the public tracker.'),
+        field('How are you involved?', relationship),
+        field('Sign by typing your full name', signature, 'This signs your statement that the report is true.')]
+      : t === 'anonymous'
+        ? [notice(h('span', {}, h('strong', {}, 'Sent without your name. '), 'Police won\u2019t know who sent it and can\u2019t contact you. SAT.ai removes hidden location, time and camera details from photos, but dashcam videos may still show where and when they were recorded.')),
+          field('Email for your own copy (optional)', confirmEmail, 'Never sent to police, but SAT.ai keeps it with the report.')]
+        : []));
+  }
+  const attest = h('input', { type: 'checkbox', id: 'd-attest' });
+  const err = h('div', { 'aria-live': 'polite' });
+  const send = h('button', { class: 'btn', type: 'submit' }, 'Send to police');
+  const locBtn = h('button', { type: 'button', class: 'btn quiet small', onclick: () => {
+    if (!navigator.geolocation) { locStatus.textContent = 'Location is not available in this browser. Choose the place below instead.'; return; }
+    locStatus.textContent = 'Finding you…';
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        loc.lat = p.coords.latitude; loc.lng = p.coords.longitude;
+        loc.moving = Number(p.coords.speed) > MOVING_MPS;
+        locStatus.textContent = `Location captured (within about ${Math.round(p.coords.accuracy)} m). Use this only if you are near where it happened.`;
+        gate();
+      },
+      () => { locStatus.textContent = 'Could not get your location. Choose the place below instead.'; },
+      { enableHighAccuracy: true, timeout: 10000 });
+  } }, 'Use my current location');
+
+  rest.append(
+    field('What did you see?', type), crashQ,
+    field('When did it happen?', occurred),
+    h('fieldset', {}, h('legend', {}, 'Where did it happen?'), h('div', { class: 'inline' }, locBtn, locStatus),
+      h('div', { class: 'two' }, field('State', picker.stateSel), field('City, town or county', picker.placeSel))),
+    h('div', { class: 'two' }, field('Road or highway', road), field('Kind of road', roadType)), roadHint,
+    h('div', { class: 'two' }, field('Direction of travel', direction), field('Cross street, exit or landmark', address)),
+    field('Vehicle (optional)', vehicle, 'Color, make, model, type, and anything that stands out.'),
+    h('div', { class: 'two' }, field('License plate (optional)', plate), field('Plate state', plateState)),
+    h('div', { class: 'field' }, h('label', { for: 'd-transit' }, transit, ' It was a public bus, trolley or other transit vehicle')),
+    field('What happened?', desc),
+    h('div', { class: 'field' }, h('label', { for: 'd-media' }, 'Photos or dashcam video'), files, h('p', { class: 'hint' }, 'Up to 6 files. Only from a camera that was already recording, or taken after you stopped. They go into your evidence file and are not shown publicly.')),
+    rtype, typeBox,
+    h('div', { class: 'field attest' }, h('label', { for: 'd-attest' }, attest, ' This is true to the best of my knowledge. I understand this is not an official police report and does not create a case number, and that knowingly making a false report to police is a crime.')),
+    err, h('div', { class: 'actions' }, send));
+
+  const form = h('form', { class: 'panel', novalidate: true, onsubmit: async (e) => {
+    e.preventDefault(); err.replaceChildren();
+    const problem = (m, el) => { err.append(notice(m, 'error')); el?.focus(); };
+    const where = radioValue(placeQ, 'rplace');
+    if (!where || where === 'driving') return problem('Pull over and stop before sending a report, or let a passenger send it.');
+    if (radioValue(nowQ, 'dnow') !== 'no') return problem('If the driver is still near you or anyone is hurt or in danger, call 911.');
+    if (!type.value) return problem('Choose what you saw.', type);
+    if (type.value === 'crash' && (radioValue(crashQ, 'hurt') !== 'no' || radioValue(crashQ, 'tow') !== 'no')) return problem('Answer both crash questions. If anyone is hurt or a vehicle needs towing, call 911.');
+    if (!occurred.value) return problem('Enter when it happened.', occurred);
+    if (loc.lat == null && !picker.place) return problem('Share your location or choose the state and place where it happened.');
+    if (!roadType.value) return problem('Choose what kind of road it was.', roadType);
+    if (desc.value.trim().length < 10) return problem('Describe what happened in at least 10 characters.', desc);
+    const c = radioValue(rtype, 'drtype');
+    if (!c) return problem('Choose a formal report or an anonymous tip.');
+    if (c === 'formal') {
+      if (!name.value.trim()) return problem('Add your full name, or send an anonymous tip instead.', name);
+      if (!phone.value.trim() && !email.value.trim()) return problem('Add a phone number or email so police can reach you.', phone);
+      if (!relationship.value) return problem('Say how you are involved.', relationship);
+      const same = (x) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (same(signature.value) !== same(name.value)) return problem('Sign by typing your full name exactly as above.', signature);
+    }
+    if (!attest.checked) return problem('Confirm the statement above the button before sending.', attest);
+    const fd = new FormData();
+    const add = (k, v) => fd.append(k, v);
+    add('kind', 'driving'); add('happening_now', 'no'); add('reporter_place', where); add('driving_type', type.value);
+    if (type.value === 'crash') { add('injuries', 'no'); add('towing', 'no'); }
+    add('occurred_at', new Date(occurred.value).toISOString()); add('road', road.value); add('road_type', roadType.value); add('direction', direction.value);
+    add('vehicle', vehicle.value); add('plate', plate.value); add('plate_state', plateState.value); if (transit.checked) add('transit_vehicle', 'yes');
+    add('description', desc.value.trim()); add('address', address.value); add('report_type', c); add('attest', 'yes');
+    if (c === 'formal') { add('name', name.value); add('phone', phone.value); add('email', email.value); add('relationship', relationship.value); add('signature', signature.value); } else add('confirm_email', confirmEmail.value);
+    if (loc.lat != null) { add('lat', loc.lat); add('lng', loc.lng); } else add('jurisdiction_id', picker.place);
+    send.disabled = true; send.textContent = 'Sending…';
+    for (const f of files.files) fd.append('media', c === 'anonymous' ? await cleanPhoto(f) : f);
+    try {
+      const r = await api('/api/incidents', { method: 'POST', form: fd });
+      recent(r.code); packetToken(r.code, r.packet_token);
+      __setHash(`#/track/${r.code}`);
+    } catch (ex) { err.append(notice(ex.message, 'error')); send.disabled = false; send.textContent = 'Send to police'; }
+  } }, placeQ, nowQ, stop, rest);
+
+  mount(h('div', { class: 'shell page split' },
+    h('section', { class: 'sign', 'aria-labelledby': 'h1' },
+      h('h1', { id: 'h1' }, 'Drivers report'),
+      h('p', {}, 'Saw reckless, aggressive or drunk driving, a wrong-way driver, or a crash on a city street or highway? Report it here once you are safely stopped.'),
+      h('ul', { class: 'route' },
+        h('li', {}, 'You say what you saw, where, and which way the vehicle was going, with a plate and dashcam video if you have them.'),
+        h('li', {}, 'We find the police for that road: city or town police, the state police or highway patrol, or a toll road, bridge or transit police force.'),
+        h('li', {}, 'We send them an evidence file and give you a copy. If they have not connected to SAT.ai yet, we save it and give you their phone number.')),
+      h('p', {}, 'This is not an official police report and does not create a case number.'),
+      h('p', { class: 'alert' }, 'Driver still on the road near you, wrong-way driver, or anyone hurt? Call 911. Never use your phone while driving.')),
+    form));
+}
+
+// Suggests a kind of road from its name (same rule as the server's drivingform.js). The person's own choice wins.
+function suggestRoadType(roadName) {
+  const r = String(roadName || '');
+  if (!r.trim()) return '';
+  if (/\b(turnpike|tpke?|toll ?(road|way)|I-276|northeast extension|expressway authority)\b/i.test(r)) return 'toll';
+  if (/\b(bridge|tunnel)\b/i.test(r)) return 'bridge';
+  if (/\b(interstate|I-?\s?\d+|expressway|expy|freeway|fwy|parkway|pkwy|beltway|bypass|highway \d+|state route \d+|SR[- ]?\d+|US[- ]?\d+ (expressway|freeway))\b/i.test(r)) return 'highway';
+  return 'local';
+}
+
 async function viewEvidence(code, token) {
   const p = await api(`/api/incidents/${encodeURIComponent(code)}/packet?t=${encodeURIComponent(token || '')}`);
   const row = (k, v) => (v ? [h('dt', {}, k), h('dd', {}, v)] : null);
@@ -3128,7 +3564,10 @@ async function viewEvidence(code, token) {
     h('p', { class: 'lede' }, p.report_label),
     notice(p.disclaimer),
     h('dl', { class: 'facts' },
+      p.driving && row('Report', 'Drivers report'),
       row('Type', p.type), row('When it happened', when(p.occurred_at)),
+      ...(p.road ? [row('Road', [p.road.name, p.road.type, p.road.direction].filter(Boolean).join(', ')), row('Vehicle', [p.road.vehicle, p.road.transit ? 'public transit vehicle' : null].filter(Boolean).join(', ')),
+        row('License plate', p.road.plate), row('Where the reporter was', p.road.reporter_place)] : []),
       row('Where', `${[p.address, p.place].filter(Boolean).join(', ')}${p.precision === 'gps' ? ` (GPS ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)})` : ' (city-level location only)'}`),
       row('What happened', p.description), row('Taken or damaged', p.property && `${p.property}${p.value ? ` (estimated ${p.value})` : ''}`),
       row('People or vehicles involved', p.suspect),
@@ -3165,7 +3604,7 @@ function viewTrack(code) {
       t.terminal === 'duplicate' && notice('Someone already reported this spot, so your report was linked to theirs. Follow progress using the original report.'),
       t.terminal === 'unrouted' && notice('This location is not covered by a participating agency yet.'),
       t.crime && t.held && notice(h('span', {}, h('strong', {}, 'Saved, not emailed yet. '), `${([...t.events].reverse().find((e) => e.type === 'held') || {}).message || 'Your evidence file is saved for the department.'}`,
-        t.department_phone ? ` Phone: ${t.department_phone}.` : '.', t.department_report_url ? h('span', {}, ' ', h('a', { href: t.department_report_url, target: '_blank', rel: 'noopener' }, 'Open their online report form')) : '')),
+        t.department_phone ? ` Phone: ${t.department_phone}.` : '.', t.department_report_url ? h('span', {}, ' ', h('a', { href: t.department_report_url, target: '_blank', rel: 'noopener' }, t.driving ? 'Open their contact page' : 'Open their online report form')) : '')),
       t.crime && notice(h('span', {}, t.report_type === 'anonymous' ? 'Sent as an anonymous tip: police can\u2019t contact you, so keep your report code to follow it here. ' : t.report_type === 'formal' ? 'Sent as a formal report with your name, so police can contact you. ' : '',
         'This is not an official police report and does not create a case number. ',
         t.evidence_count ? `Your ${t.evidence_count} file${t.evidence_count === 1 ? ' is' : 's are'} in your evidence file and not shown on this page. ` : '',
@@ -3272,20 +3711,25 @@ async function viewAgency() {
       h('p', {}, inc.description),
     ];
     if (d.crime) {
-      const c = d.crime; const ct = store.meta.crimeTypes.find((x) => x.key === c.type);
-      parts.push(h('section', {}, h('h3', { class: 'section-title' }, 'Resident crime report'),
+      const c = d.crime; const ct = [...store.meta.crimeTypes, ...(store.meta.drivingTypes || [])].find((x) => x.key === c.type);
+      const drive = c.form === 'driving';
+      const roadLabel = drive ? (store.meta.roadTypes || []).find((x) => x.key === c.road_type)?.label : null;
+      parts.push(h('section', {}, h('h3', { class: 'section-title' }, drive ? 'Drivers report' : 'Resident crime report'),
         notice(c.delivered ? 'The evidence file was emailed to your department.' : 'Not emailed: your department has not confirmed an email address with SAT.ai, so this report was saved here instead.', c.delivered ? 'ok' : ''),
         h('dl', { class: 'facts' },
           h('dt', {}, 'Report'), h('dd', {}, c.report_type === 'anonymous' ? 'Anonymous tip' : 'Formal report, named and signed'),
           h('dt', {}, 'Type'), h('dd', {}, ct ? ct.label : c.type),
           h('dt', {}, 'When it happened'), h('dd', {}, when(c.occurred_at)),
+          drive && [h('dt', {}, 'Road'), h('dd', {}, [c.road, roadLabel, c.direction].filter(Boolean).join(', ') || 'Not given')],
+          drive && [h('dt', {}, 'Vehicle'), h('dd', {}, [c.vehicle, c.transit_vehicle ? 'public transit vehicle' : null].filter(Boolean).join(', ') || 'Not given')],
+          drive && c.plate && [h('dt', {}, 'License plate'), h('dd', {}, `${c.plate}${c.plate_state ? ` (${c.plate_state})` : ''}`)],
           c.property && [h('dt', {}, 'Property taken or damaged'), h('dd', {}, `${c.property}${c.value ? ` (estimated ${c.value})` : ''}`)],
           c.suspect && [h('dt', {}, 'People or vehicles involved'), h('dd', {}, c.suspect)],
           h('dt', {}, 'Reporter'), h('dd', {}, c.contact ? `${[c.contact.name, c.contact.phone, c.contact.email].filter(Boolean).join(', ')}${c.relationship ? `, ${{ victim: 'the victim', witness: 'a witness', other: 'reporting for someone else' }[c.relationship]}` : ''}. Signed: ${c.signature || c.contact.name}` : 'Anonymous. Police cannot follow up with the reporter'),
           h('dt', {}, 'Confirmed true'), h('dd', {}, when(c.attested_at))),
         h('p', {}, h('a', { href: `#/evidence/${inc.code}/${c.packet_token}` }, 'Open the evidence file'), store.meta.pdf ? [' or ', h('a', { href: `/api/incidents/${inc.code}/packet.pdf?t=${c.packet_token}`, target: '_blank', rel: 'noopener' }, 'download it as a PDF')] : null)));
     }
-    if (an && !d.crime && !store.meta.crimeTypes.some((x) => x.key === inc.category)) {
+    if (an && !d.crime && !store.meta.crimeTypes.some((x) => x.key === inc.category) && !(store.meta.drivingTypes || []).some((x) => x.key === inc.category)) {
       const v = an.verification; const bar = h('i', { class: v.score >= threshold ? '' : 'low' }); bar.style.width = pct(v.score);
       const tick = h('b'); tick.style.left = pct(threshold);
       parts.push(h('section', {}, h('h3', { class: 'section-title' }, 'AI assessment'),
@@ -3306,7 +3750,7 @@ async function viewAgency() {
         h('div', { class: 'actions' }, h('button', { class: 'btn stop', onclick: act(() => api(`/api/agency/incidents/${inc.id}/reject`, { method: 'POST', json: { reason: 'Not actionable' } })) }, 'Close without action')),
         msg));
     } else if (status === 'forwarded') {
-      const crimeLike = d.crime || store.meta.crimeTypes.some((x) => x.key === inc.category);
+      const crimeLike = d.crime || store.meta.crimeTypes.some((x) => x.key === inc.category) || (store.meta.drivingTypes || []).some((x) => x.key === inc.category);
       const note = h('input', { id: 'resolve-note', maxlength: 200, placeholder: crimeLike ? 'For example: case number 26-001234' : 'What was done' });
       parts.push(h('section', {}, h('h3', { class: 'section-title' }, crimeLike ? 'Police review' : 'Handled by your office'),
         field('Note for the reporter (optional)', note),

@@ -10,8 +10,23 @@ export function validateCrimeForm(b, nowMs = Date.now()) {
   const occurred = Date.parse(b.occurred_at || '');
   if (!Number.isFinite(occurred)) return fail(400, 'Enter when it happened');
   if (occurred > nowMs + 10 * 60 * 1000) return fail(400, 'The time it happened cannot be in the future');
+  const who = validateReporter(b);
+  if (who.error) return who;
+  const { reportType, contact, email, relationship, signature } = who.value;
   const clip = (v, n) => String(v || '').trim().slice(0, n) || null;
-  // Two kinds of report: a formal (named, signed) report police can follow up on, or an anonymous tip.
+  return {
+    value: {
+      crime: { type: b.crime_type, report_type: reportType, relationship, signature, occurred_at: new Date(occurred).toISOString(), property: clip(b.property, 300), value: clip(b.value, 40), suspect: clip(b.suspect, 600), attested_at: new Date(nowMs).toISOString() },
+      contact, email,
+    },
+  };
+}
+
+// Who is sending: a formal (named, signed) report police can follow up on, or an anonymous tip, plus the
+// statement that it is true. Shared by Report a crime and Drivers report.
+export function validateReporter(b) {
+  const fail = (status, message, code) => ({ error: { status, message, code } });
+  const clip = (v, n) => String(v || '').trim().slice(0, n) || null;
   const reportType = b.report_type || (b.contact === 'yes' ? 'formal' : b.contact === 'no' ? 'anonymous' : '');
   if (!['formal', 'anonymous'].includes(reportType)) return fail(400, 'Choose a formal report or an anonymous tip');
   let contact = null; let email = null; let relationship = null; let signature = null;
@@ -33,10 +48,5 @@ export function validateCrimeForm(b, nowMs = Date.now()) {
     if (email && !/^\S+@\S+\.\S+$/.test(email)) return fail(400, 'Check the email address');
   }
   if (b.attest !== 'yes') return fail(400, 'Confirm that the information is true before sending');
-  return {
-    value: {
-      crime: { type: b.crime_type, report_type: reportType, relationship, signature, occurred_at: new Date(occurred).toISOString(), property: clip(b.property, 300), value: clip(b.value, 40), suspect: clip(b.suspect, 600), attested_at: new Date(nowMs).toISOString() },
-      contact, email,
-    },
-  };
+  return { value: { reportType, contact, email, relationship, signature } };
 }

@@ -22,7 +22,7 @@ export function verify({ triage, mediaCount, precision, descriptionLength, dupli
   for (const n of triage.notes || []) reasons.push(n);
 
   let decision;
-  if (CATEGORIES[triage.category]?.crime) {
+  if (CATEGORIES[triage.category]?.crime || CATEGORIES[triage.category]?.driving) {
     decision = 'police';
     if (triage.emergency) reasons.unshift('Possible emergency: the reporter was told to call 911');
   } else if (triage.emergency) { decision = 'emergency'; reasons.unshift('Possible emergency: staff attention required'); }

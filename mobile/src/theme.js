@@ -4,5 +4,5 @@ export const colors = {
 };
 export const catColor = {
   pothole: '#e5488b', streetlight: '#d93a32', graffiti: '#7b4fb5', litter: '#2e9b4f', illegal_dumping: '#2e9b4f',
-  water_leak: '#1f6fd1', damaged_signage: '#f28a00', equipment_breakdown: '#e0b000', theft: '#59636b', housing_code: '#59636b', other: '#59636b',
+  water_leak: '#1f6fd1', damaged_signage: '#f28a00', equipment_breakdown: '#e0b000', theft: '#59636b', aggressive_driving: '#c92a2a', impaired_driving: '#c92a2a', wrong_way: '#c92a2a', unsafe_driving: '#c92a2a', crash: '#c92a2a', housing_code: '#59636b', other: '#59636b',
 };

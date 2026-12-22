@@ -18,4 +18,6 @@ npx expo start
 
 **Status:** checked with Expo SDK 58 (React Native 0.88), set up exactly as above: the Android bundle builds, and the web build was run against the SAT.ai server to send a report with the device location and follow it in the tracker. It has not yet been run on a physical phone or a store build. The image-picker API has changed across Expo SDK versions (this uses the `mediaTypes: ['images','videos']` form); if your SDK is older, use `MediaTypeOptions.All`. Pop-up messages (`Alert`) don't appear in a web browser, only on phones.
 
+**Drivers report tab:** report reckless, drunk or wrong-way driving and crashes (`src/DriversScreen.js`). While the phone moves faster than about 10 mph the form is locked and shows only two one-tap buttons, *Call 911* and *Mark this spot* (saves the place and time on the phone to finish later); a passenger can unlock it with one tap. Not yet run on a phone.
+
 **Not included yet:** the Report a crime form (web only for now); push notifications on status changes (Expo push + a server hook on `incident_events`), offline queueing of reports made without signal, and true streaming (the tracker polls every 4 s because React Native has no built-in `EventSource`; the server's SSE endpoint is ready for `react-native-sse`).

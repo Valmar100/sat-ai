@@ -45,3 +45,17 @@ export async function submitReport({ description, address, email, coords, jurisd
   // Do not set Content-Type yourself: fetch adds the multipart boundary.
   return json(await fetch(`${API}/api/incidents`, { method: 'POST', body: fd }), 'Could not send the report');
 }
+
+// Drivers report: fields is a flat object of form values (see server/src/drivingform.js); media as above.
+export async function submitDrivingReport({ fields, coords, jurisdictionId, media }) {
+  const fd = new FormData();
+  fd.append('kind', 'driving');
+  for (const [k, v] of Object.entries(fields)) if (v != null && v !== '') fd.append(k, String(v));
+  if (coords) { fd.append('lat', String(coords.latitude)); fd.append('lng', String(coords.longitude)); }
+  else fd.append('jurisdiction_id', String(jurisdictionId));
+  media.forEach((m, i) => {
+    const isVideo = (m.type || '').startsWith('video') || (m.mimeType || '').startsWith('video');
+    fd.append('media', { uri: m.uri, name: m.fileName || `upload-${i}.${isVideo ? 'mp4' : 'jpg'}`, type: m.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg') });
+  });
+  return json(await fetch(`${API}/api/incidents`, { method: 'POST', body: fd }), 'Could not send the report');
+}

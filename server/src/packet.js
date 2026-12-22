@@ -4,8 +4,9 @@ import PDFDocument from 'pdfkit';
 import { config } from './config.js';
 import { CATEGORIES } from './ai.js';
 import { placeLabel } from './routing.js';
+import { REPORTER_PLACES, ROAD_TYPES } from './drivingform.js';
 
-// The evidence file: a resident's crime report with their photos, packaged for police.
+// The evidence file: a resident's crime report or Drivers report with their photos, packaged for police.
 // It is NOT an official police report and does not create a case number.
 
 export const PACKET_DISCLAIMER = 'Resident-submitted information sent through SAT.ai. This is not an official police report and does not create a case number. SAT.ai is not a law enforcement agency and has not verified these claims.';
@@ -23,8 +24,15 @@ export function buildPacket(db, incidentId) {
   const contact = inc.contact_json ? JSON.parse(inc.contact_json) : null;
   const place = inc.jname ? placeLabel({ name: inc.jname, state: inc.jstate, kind: inc.jkind }) : null;
   const anonymous = crime.report_type === 'anonymous' || (!crime.report_type && !contact);
+  const driving = inc.kind === 'driving' || crime.form === 'driving';
   return {
-    code: inc.code, submitted_at: inc.created_at, type: CATEGORIES[inc.category]?.label || 'Crime report',
+    code: inc.code, submitted_at: inc.created_at, type: CATEGORIES[inc.category]?.label || CATEGORIES[crime.type]?.label || (driving ? 'Drivers report' : 'Crime report'),
+    driving, title: driving ? 'Drivers report' : 'Resident crime report',
+    road: driving ? {
+      type: ROAD_TYPES[crime.road_type] || null, name: crime.road || null, direction: crime.direction || null,
+      vehicle: crime.vehicle || null, plate: crime.plate ? `${crime.plate}${crime.plate_state ? ` (${crime.plate_state})` : ''}` : null,
+      transit: Boolean(crime.transit_vehicle), reporter_place: REPORTER_PLACES[crime.reporter_place] || null,
+    } : null,
     report_type: anonymous ? 'anonymous' : 'formal', report_label: anonymous ? 'Anonymous tip' : 'Formal resident report (named and signed)',
     relationship: crime.relationship || null, signature: crime.signature || null,
     occurred_at: crime.occurred_at || null, attested_at: crime.attested_at || null,
@@ -44,14 +52,27 @@ export const reporterLine = (p) => (p.anonymous
   : `${[p.contact.name, p.contact.phone, p.contact.email].filter(Boolean).join(', ')}. ${p.relationship ? `Reporter is ${RELATIONSHIP[p.relationship]}. ` : ''}Agrees to be contacted. Signed: ${p.signature || p.contact.name}`);
 export const metadataNote = (m) => ({ removed: 'location, time and camera data removed for anonymity', not_removed: 'hidden data could not be removed from this format', kept: 'original file, including any location, time and camera data' }[m.metadata] || '');
 
+// Lines about the road and the vehicle, for a Drivers report.
+export function roadLines(p) {
+  if (!p.road) return [];
+  const r = p.road;
+  return [
+    ['Road', [r.name, r.type, r.direction].filter(Boolean).join(', ') || 'Not given'],
+    ['Vehicle', [r.vehicle, r.transit ? 'public transit vehicle' : null].filter(Boolean).join(', ') || 'Not given'],
+    ['License plate', r.plate || 'Not given'],
+    ['Where the reporter was', r.reporter_place || 'Not given'],
+  ];
+}
+
 const when = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC' : 'Not given');
 // The PDF uses built-in fonts, which cover Latin-1 only.
 const latin = (s) => String(s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/[^\n\x20-\x7E\xA0-\xFF]/g, '?');
 
 export function packetText(p) {
   const lines = [
-    `SAT.ai evidence file ${p.code}: ${p.report_label}`, p.disclaimer, '',
+    `SAT.ai evidence file ${p.code}: ${p.driving ? 'Drivers report, ' : ''}${p.report_label}`, p.disclaimer, '',
     `Type: ${p.type}`, `When it happened: ${when(p.occurred_at)}`, `Submitted: ${when(p.submitted_at)}`,
+    ...roadLines(p).map(([k, v]) => `${k}: ${v}`),
     `Where: ${[p.address, p.place].filter(Boolean).join(', ') || 'Not given'}${p.precision === 'gps' ? ` (GPS ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)})` : ' (city-level location only)'}`,
     '', 'What happened:', p.description,
   ];
@@ -73,12 +94,13 @@ export function renderPacketPdf(p) {
     doc.on('data', (c) => chunks.push(c)); doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject);
     const W = doc.page.width - 108;
     doc.font('Helvetica-Bold').fontSize(18).text(`Evidence file ${p.code}`);
-    doc.font('Helvetica').fontSize(12).text(p.report_label);
+    doc.font('Helvetica').fontSize(12).text(p.driving ? `Drivers report. ${p.report_label}` : p.report_label);
     doc.moveDown(0.3).font('Helvetica').fontSize(9).fillColor('#a00').text(latin(p.disclaimer), { width: W }).fillColor('#000');
     const row = (k, v) => { doc.moveDown(0.5).font('Helvetica-Bold').fontSize(10).text(k); doc.font('Helvetica').fontSize(11).text(latin(v), { width: W }); };
     row('Type', p.type);
     row('When it happened', when(p.occurred_at));
     row('Where', `${[p.address, p.place].filter(Boolean).join(', ') || 'Not given'}${p.precision === 'gps' ? `  (GPS ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)})` : '  (city-level location only)'}`);
+    for (const [k, v] of roadLines(p)) row(k, v);
     row('What happened', p.description);
     if (p.property || p.value) row('Property taken or damaged', `${p.property || 'Not given'}${p.value ? `  (estimated value ${p.value})` : ''}`);
     if (p.suspect) row('People or vehicles involved', p.suspect);

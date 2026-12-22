@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.js';
-import { CATEGORIES, TRADE_LABELS, triage } from './ai.js';
+import { CATEGORIES, TRADE_LABELS, heuristicTriage, triage } from './ai.js';
 import { verify } from './verify.js';
 import { route, placeLabel } from './routing.js';
+import { routeDriving } from './drivingroute.js';
 import { haversineKm } from './geo.js';
 import { addEvent, setStatus, now } from './events.js';
 import { sendMail } from './notify.js';
@@ -73,19 +74,23 @@ export async function processIncident(ctx, incidentId) {
   const media = db.prepare('SELECT * FROM media WHERE incident_id=?').all(incidentId);
   const image = media.find((m) => m.kind === 'image');
 
-  const crimeForm = inc.kind === 'crime' ? JSON.parse(inc.crime_json) : null;
-  let t = await triage({
+  const crimeForm = ['crime', 'driving'].includes(inc.kind) ? JSON.parse(inc.crime_json) : null;
+  const driving = inc.kind === 'driving';
+  // Drivers reports skip the AI model: the reporter picks the type, and the keyword check only looks for urgency.
+  let t = driving ? heuristicTriage(`${inc.description} ${inc.address || ''}`) : await triage({
     description: inc.description, address: inc.address,
     imageFile: image && path.join(config.uploadDir, image.filename), imageMime: image?.mime,
   });
-  // On the crime form the reporter picks the crime type; triage still checks urgency.
-  if (crimeForm) t = { ...t, category: crimeForm.type, confidence: 1, source: 'reporter', notes: [...t.notes, 'Crime type chosen by the reporter'] };
+  // On the crime and Drivers report forms the reporter picks the type; triage still checks urgency.
+  if (crimeForm) t = { ...t, category: crimeForm.type, confidence: 1, source: 'reporter', notes: [...t.notes, driving ? 'Report type chosen by the reporter' : 'Crime type chosen by the reporter'] };
   db.prepare('UPDATE incidents SET category=?, severity=?, ai_confidence=?, emergency=?, updated_at=? WHERE id=?')
     .run(t.category, t.severity, t.confidence, t.emergency ? 1 : 0, now(), incidentId);
   if (!crimeForm) addEvent(db, incidentId, 'triaged', `AI triage: ${CATEGORIES[t.category].label}, severity ${t.severity} of 5, ${Math.round(t.confidence * 100)}% confidence`);
-  const isCrime = Boolean(CATEGORIES[t.category].crime);
+  const isCrime = Boolean(CATEGORIES[t.category].crime || CATEGORIES[t.category].driving);
 
-  const r = route(ctx, { lat: inc.lat, lng: inc.lng, category: t.category, text: `${inc.description} ${inc.address || ''}` });
+  const r = driving
+    ? routeDriving(ctx, { lat: inc.lat, lng: inc.lng, roadType: crimeForm.road_type, road: crimeForm.road, address: inc.address, transit: crimeForm.transit_vehicle })
+    : route(ctx, { lat: inc.lat, lng: inc.lng, category: t.category, text: `${inc.description} ${inc.address || ''}` });
   if (!r) {
     db.prepare('UPDATE incidents SET decision=? WHERE id=?').run('unrouted', incidentId);
     setStatus(db, incidentId, 'unrouted', 'unrouted', 'This location is not covered by a participating agency yet');
@@ -137,6 +142,7 @@ const STEP_LABELS = {
   awarded: 'Contractor selected', funded: 'Funds secured', completed: 'Work completed', paid: 'Contractor paid', resolved: 'Resolved',
 };
 const CRIME_STEP_LABELS = { received: 'Report received', routed: 'Matched to the right police department', delivered: 'Evidence file sent to police', resolved: 'Reviewed by police' };
+const DRIVING_STEP_LABELS = { ...CRIME_STEP_LABELS, routed: 'Matched to the police for that road' };
 
 // Builds the evidence file and emails it to the police department, but only if that department has
 // confirmed its address with SAT.ai. Otherwise it is saved for the department and nothing is sent.
@@ -149,7 +155,7 @@ async function deliverPacket(ctx, incidentId, department, urgent) {
   if (urgent) addEvent(db, incidentId, 'review', 'Your description sounds urgent. If anyone is in danger now, call 911');
   const status = await sendMail(db, {
     to: department.email, department, kind: 'police_packet', attachments,
-    subject: `${urgent ? 'URGENT ' : ''}${packet.anonymous ? 'Anonymous tip' : 'Formal resident report'} with evidence: ${packet.type} (${packet.code}). Not an official police report`,
+    subject: `${urgent ? 'URGENT ' : ''}${packet.driving ? 'Drivers report, ' : ''}${packet.anonymous ? 'Anonymous tip' : 'Formal resident report'} with evidence: ${packet.type} (${packet.code}). Not an official police report`,
     body: packetText(packet),
   });
   if (status === 'held_unverified') {
@@ -184,7 +190,8 @@ export function buildTracker(db, code) {
   const have = new Set(events.map((e) => e.type));
   const terminal = ['duplicate', 'rejected', 'unrouted'].includes(inc.status) ? inc.status : null;
   const contractorPath = Boolean(inc.category && CATEGORIES[inc.category]?.trade);
-  const crimePath = inc.kind === 'crime';
+  const crimePath = inc.kind === 'crime' || inc.kind === 'driving';
+  const drivingPath = inc.kind === 'driving';
   const held = crimePath && have.has('held') && !have.has('delivered');
   const keys = crimePath ? ['received', 'routed', 'delivered', 'resolved']
     : contractorPath ? ['received', 'triaged', 'routed', 'bidding', 'awarded', 'funded', 'completed', 'paid'] : ['received', 'triaged', 'routed', 'resolved'];
@@ -194,7 +201,7 @@ export function buildTracker(db, code) {
     let state = done ? 'done' : 'todo';
     if (!done && key === 'delivered' && held) state = 'held';
     else if (!done && !currentSet && !terminal && !held) { state = 'current'; currentSet = true; }
-    return { key, label: (crimePath ? CRIME_STEP_LABELS : STEP_LABELS)[key], state };
+    return { key, label: (drivingPath ? DRIVING_STEP_LABELS : crimePath ? CRIME_STEP_LABELS : STEP_LABELS)[key], state };
   });
   const dept = inc.department_id ? db.prepare('SELECT phone, report_url FROM departments WHERE id=?').get(inc.department_id) : null;
   const mediaRows = db.prepare('SELECT kind, filename FROM media WHERE incident_id=?').all(inc.id);
@@ -208,7 +215,7 @@ export function buildTracker(db, code) {
     created_at: inc.created_at, updated_at: inc.updated_at,
     // Evidence for crime reports is not shown on the public tracker, only in the evidence file.
     media: crimePath ? [] : mediaRows.map((m) => ({ kind: m.kind, url: `/uploads/${m.filename}` })),
-    crime: crimePath, held, evidence_count: mediaRows.length, report_type: crimePath ? (JSON.parse(inc.crime_json || '{}').report_type || null) : null,
+    crime: crimePath, driving: drivingPath, held, evidence_count: mediaRows.length, report_type: crimePath ? (JSON.parse(inc.crime_json || '{}').report_type || null) : null,
     department_phone: crimePath ? dept?.phone || null : null, department_report_url: crimePath ? dept?.report_url || null : null,
     steps, events,
     bidding: br ? { open: br.status === 'open', bids: bidCount } : null,

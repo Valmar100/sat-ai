@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import ReportScreen from './src/ReportScreen';
+import DriversScreen from './src/DriversScreen';
 import TrackerScreen from './src/TrackerScreen';
 import { colors } from './src/theme';
 
@@ -19,10 +20,12 @@ export default function App() {
       </SafeAreaView>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['bottom']}>
         <View style={{ flex: 1 }}>
-          {tab === 'report' ? <ReportScreen onSent={(c) => { setCode(c); setTab('track'); }} /> : <TrackerScreen initialCode={code} />}
+          {tab === 'report' ? <ReportScreen onSent={(c) => { setCode(c); setTab('track'); }} />
+            : tab === 'drivers' ? <DriversScreen onSent={(c) => { setCode(c); setTab('track'); }} />
+              : <TrackerScreen initialCode={code} />}
         </View>
         <View style={s.tabs}>
-          {[['report', 'Report'], ['track', 'Track']].map(([k, label]) => (
+          {[['report', 'Report'], ['drivers', 'Drivers'], ['track', 'Track']].map(([k, label]) => (
             <Pressable key={k} style={[s.tab, tab === k && s.tabOn]} onPress={() => setTab(k)} accessibilityRole="tab" accessibilityState={{ selected: tab === k }}>
               <Text style={[s.tabText, tab === k && { color: colors.ink }]}>{label}</Text>
             </Pressable>

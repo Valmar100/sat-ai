@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS departments(
   name TEXT NOT NULL, email TEXT, categories TEXT NOT NULL,
   procurement_threshold_cents INTEGER NOT NULL DEFAULT 1000000,
   verified INTEGER NOT NULL DEFAULT 0, phone TEXT, report_url TEXT,
-  public_email_source TEXT, public_email_url TEXT, opted_out INTEGER NOT NULL DEFAULT 0, optout_token TEXT
+  public_email_source TEXT, public_email_url TEXT, opted_out INTEGER NOT NULL DEFAULT 0, optout_token TEXT, traffic_key TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_dept_jur ON departments(jurisdiction_id);
 CREATE TABLE IF NOT EXISTS vendors(
@@ -104,6 +104,7 @@ export function openDb(file = ':memory:') {
   add('incidents', 'kind', "TEXT NOT NULL DEFAULT 'issue'"); add('incidents', 'crime_json', 'TEXT'); add('incidents', 'contact_json', 'TEXT');
   add('departments', 'public_email_source', 'TEXT'); add('departments', 'public_email_url', 'TEXT');
   add('departments', 'opted_out', 'INTEGER NOT NULL DEFAULT 0'); add('departments', 'optout_token', 'TEXT');
+  add('departments', 'traffic_key', 'TEXT');
   add('media', 'sha256', 'TEXT'); add('media', 'metadata', 'TEXT'); add('outbox', 'department_id', 'INTEGER'); add('outbox', 'attachments', 'TEXT');
   return db;
 }

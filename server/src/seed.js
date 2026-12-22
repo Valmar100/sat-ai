@@ -4,6 +4,7 @@ import { buildCatalog } from './catalog.js';
 import crypto from 'node:crypto';
 import { loadGeodata } from './geodata.js';
 import { applyPublicContacts } from './publiccontacts.js';
+import { trafficDepartments } from './trafficagencies.js';
 
 // Demo accounts span every size of government. Password for all: demo1234.
 export const DEMO_ACCOUNTS = [
@@ -45,8 +46,20 @@ export function connectDemoPolice(cat) {
   }
 }
 
+// State police, toll road, bridge and transit police for Drivers report. Added after everything else, and also to
+// databases seeded before Drivers report existed, so existing department ids never change.
+export function ensureTrafficAgencies(db) {
+  if (db.prepare('SELECT 1 FROM departments WHERE traffic_key IS NOT NULL LIMIT 1').get()) return 0;
+  const states = db.prepare("SELECT id, state FROM jurisdictions WHERE kind='state'").all();
+  if (!states.length) return 0;
+  const rows = trafficDepartments({ states, departments: [{ id: db.prepare('SELECT MAX(id) m FROM departments').get().m || 0 }] });
+  const ins = db.prepare('INSERT INTO departments(id,jurisdiction_id,name,email,categories,procurement_threshold_cents,verified,phone,report_url,traffic_key) VALUES(?,?,?,?,?,?,?,?,?,?)');
+  db.transaction(() => { for (const d of rows) ins.run(d.id, d.jurisdiction_id, d.name, d.email, JSON.stringify(d.categories), d.procurement_threshold_cents, d.verified, d.phone, d.report_url, d.traffic_key); })();
+  return rows.length;
+}
+
 export function seed(db) {
-  if (db.prepare('SELECT COUNT(*) c FROM jurisdictions').get().c) return false;
+  if (db.prepare('SELECT COUNT(*) c FROM jurisdictions').get().c) { ensureTrafficAgencies(db); return false; }
   const { data, polygons, police } = loadGeodata();
   const cat = buildCatalog(data, polygons);
   applyPublicContacts(cat, police.contacts);
@@ -71,5 +84,6 @@ export function seed(db) {
       if (u.vendor_id) db.prepare('UPDATE vendors SET claimed=1 WHERE id=?').run(u.vendor_id);
     }
   })();
+  ensureTrafficAgencies(db);
   return true;
 }

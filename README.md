@@ -17,9 +17,9 @@ server/   Node 20+ API, AI pipeline, vendor index, contract ledger, and the web 
 cd server
 npm install
 npm start            # http://localhost:3000, seeds all 50 states + DC on first run (under a second)
-npm test             # 52 tests: API end to end (real places of every size, crime reports, public police addresses) and contact matching
+npm test             # 69 tests: API end to end (real places of every size, crime reports, Drivers reports, public police addresses) and contact matching
 npm run import:police  # fetch public police addresses from OpenStreetMap and Wikidata (needs internet)
-npm run test:ui      # 50 checks: renders the real web client in jsdom against the real server
+npm run test:ui      # 60 checks: renders the real web client in jsdom against the real server
 ```
 
 Demo logins (password `demo1234`, shown on the sign-in pages only while `NODE_ENV` is not `production`) cover every size of government:
@@ -54,6 +54,7 @@ Also try the other path: the same report with a shorter description (about 0.84)
 | Contractors notified by email | `notify.js` | Matched vendors are emailed with scope, distance and budget. Every email carries an unsubscribe link and postal address, is capped per vendor per day, and is recorded in `outbox` |
 | Contractors bid, agency accepts | `app.js`, `contracts.js` | Sealed bids (citizens only see a count), agency compares ratings and prices, accepts one |
 | All transactions on-platform, 1% fee | `contracts.js`, `payments.js` | Fee is `round(amount × 1%)` in integer cents, deducted from the contractor payout. Ledger entries: funding, platform fee, vendor payout. A test asserts funding = fee + payout to the cent |
+| Drivers report: dangerous driving, DUI, wrong-way, crashes | `drivingform.js`, `drivingroute.js`, `trafficagencies.js`, `mobile/src/DriversScreen.js` | 911 and pull-over stops, then routing to city police, state police, toll road, bridge or transit police; evidence file emailed only to confirmed addresses. See **Drivers report** |
 | Real-Time Incident Tracker | `pipeline.js#buildTracker`, SSE in `app.js` | `/api/incidents/:code/stream` pushes a fresh snapshot on every change: triage → routing → bids → award → funding → completion → payout |
 | Mobile apps with photo/video upload | `mobile/` | Camera + library + GPS → same `/api/incidents` endpoint; triage runs in the background so the app returns instantly |
 | Company directory | `GET /api/vendors`, `vendors.js#importVendorsCsv` | Searchable by trade and area, with emails hidden. Populated from licensed data (see next section) |
@@ -136,6 +137,45 @@ Research done for this feature (December 2026) found:
 - **False reports are a crime** in every state (for example California PC 148.5, Texas PC 37.08), hence the attestation. If SAT.ai ever connects directly into police records systems, the FBI CJIS Security Policy applies ([CJIS vendor rules example](https://cbi.colorado.gov/criminal-justice/cjis-security/cjis-vendor-management-program/cjis-access-vendors)).
 
 The practical path: sign up departments one at a time (largest first), record each office's confirmed intake email, phone and online-report link, and re-check them regularly. Get legal review before launch, especially for privacy and data retention.
+
+## Drivers report
+
+A separate **Drivers report** link (web `#/drivers`, and a *Drivers* tab in the phone app) for people on city streets or highways who see **aggressive or reckless driving, possible drunk or drugged driving (DUI), wrong-way driving, other unsafe or illegal driving, or a crash**. Each report becomes an evidence file (the same one as *Report a crime*, plus the road, direction, vehicle and plate) for the police who patrol that road.
+
+**Safety first.** The form is for after the fact, never for while driving:
+
+- **911 first.** "Is the driver still on the road near you, or is anyone hurt or in danger?" A "yes" shows *Call 911* and hides the form; the API refuses such reports too (`call_911`). Wrong-way and DUI drivers who are still on the road are 911 calls.
+- **Crashes with injuries or a tow.** The form asks both. Either "yes" means *Call 911*: in Pennsylvania a driver must tell police "immediately by the quickest means" when anyone is hurt or a vehicle has to be towed (75 Pa.C.S. § 3746), and an online report does not do that. Philadelphia police respond in person to those crashes and to suspected DUI.
+- **Not while driving.** The first question is "Where are you right now?" ("I am driving" stops the form; the API refuses anything but *stopped*, *passenger* or *not in a vehicle*: `pull_over`). Pennsylvania's hands-free law (Paul Miller's Law, 75 Pa.C.S. § 3316.1, in force since June 5, 2025) counts holding a phone, or pressing *more than a single button* to dial, as using it while driving, and allows contacting emergency services.
+  - **Phone app:** while the phone moves faster than about 10 mph the screen locks and shows only two one-tap buttons: **Call 911** and **Mark this spot** (saves the place and time on the phone so the report can be finished once stopped). A passenger can unlock it with one tap.
+  - **Web:** when the browser's location shows the device moving, the form asks the person to pull over before it can be sent.
+- Dashcam clips are welcome, but the hint asks for files from a camera that was already recording or taken after stopping.
+
+**Who gets it** (`src/drivingroute.js`, agencies in `src/trafficagencies.js`):
+
+1. An agency with its own roads or vehicles, checked first: **SEPTA Transit Police** when the reporter ticks "public bus, trolley or other transit vehicle" in SEPTA's five counties; **Delaware River Port Authority Police** on the Ben Franklin, Walt Whitman, Betsy Ross and Commodore Barry bridges (by name, or by location with "bridge"); **State Police Troop T** on the Pennsylvania Turnpike (by name, or any toll road in Pennsylvania); **State Police Troop K, Philadelphia station** for highways in Philadelphia.
+2. Highways, interstates, toll roads and bridges elsewhere: the state's **state police or highway patrol** (all 49 states that have one; Hawaii and DC go to local police).
+3. City and town streets: the **city or town police**. Where a town has no police department: in Pennsylvania the **State Police** (which patrol towns without their own police), elsewhere the **county sheriff**.
+
+The reporter picks the kind of road (city or town street, highway, toll road, bridge or tunnel); typing a road name such as "I-95" or "PA Turnpike" suggests one.
+
+**Delivery follows the crime-report rules** (`notify.js`): an evidence file is emailed only to an address an agency confirmed, or one it publishes in open data. **None of the state, toll-road, bridge or transit police above publishes an email address for driving reports**, so their addresses in the seed are `.test` placeholders and every report for them is **saved, not emailed**; the reporter sees the agency's own phone number and contact page instead. In the demo, Philadelphia police counts as confirmed (still a `.test` address, as for crime reports), so Philadelphia city-street reports show the "emailed" path. To connect an agency once it gives you an intake address: platform admin → *Connect police and sheriff offices* with a CSV row such as `PA,Pennsylvania,"Pennsylvania State Police, Troop K (Philadelphia station)",intake@example.gov` (a state name reaches state-level offices).
+
+Driving reports never appear on either public map, and the AI triage model is never asked to classify a problem report as a driving report.
+
+### How these agencies take reports today (checked December 2026)
+
+| Agency | What its own site lists | Email intake? |
+|---|---|---|
+| Philadelphia Police | Crime in progress or emergency: 911. Tips: online form, tips@phillypolice.com, call or text (215) 686-TIPS (8477) ([phila.gov](https://www.phila.gov/services/crime-law-justice/report-a-crime-or-concern/submit-a-tip-to-the-police/)). Property-damage-only crashes: by phone or in person at the police district ([crash explainer](https://www.phila.gov/media/20240514095026/Vehicular-Accidents-Explainer-.pdf)) | A tip address exists, but SAT.ai does not use it until the department agrees |
+| Pennsylvania State Police | Troop K Philadelphia station, 2201 Belmont Ave, 215-452-5216 ([Troop K](https://www.pa.gov/agencies/psp/contact-psp/psp-troop-directory/troop-k)); PSP Tips 1-800-4PA-TIPS for investigations ([PSP](https://www.pa.gov/services/psp/report-criminal-activity-to-pennsylvania-state-police)) | No (tips@pa.gov is for terrorism, fugitive and trafficking tips only) |
+| PSP Troop T (Pennsylvania Turnpike) | Stations listed, King of Prussia 610-279-1605 ([Troop T](https://pa.gov/en/agencies/psp/contact-psp/psp-troop-directory/troop-t.html)); *11 is the Turnpike's assistance number | No |
+| DRPA Police | Emergencies 911; Ben Franklin (856) 968-3301, Walt Whitman (215) 218-3701, Betsy Ross (856) 317-5901, Commodore Barry (856) 241-4801 ([drpa.org](https://www.drpa.org/police/)) | No |
+| SEPTA Transit Police | 215-580-8111, Text-a-Tip 215-234-1911, online at go.elerts.com/septa and in the SEPTA app ([septa.org](https://wwww.septa.org/safety/security/)) | No |
+
+The practical path is the same as for crime reports: sign agencies up one at a time, starting with Philadelphia Police and PSP Troop K for the pilot, and record each one's confirmed intake address.
+
+**Not verified yet:** the agency names for states other than Pennsylvania are general knowledge, not checked one by one; which highways each Pennsylvania State Police station covers is not published on its page (news coverage shows Troop K working crashes on I-76 and I-676 in Philadelphia); the phone app's speed lock has not been run on a phone.
 
 ## Live maps
 
