@@ -6,7 +6,12 @@ import { catColor, colors } from './theme';
 
 const usd = (c) => (c / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const PAY = { pending_funding: 'Waiting for the agency to fund', funding: 'Processing payment', funding_pending: 'Waiting for payment confirmation', funded: 'Funded, work underway', work_submitted: 'Work done, waiting for approval', releasing: 'Releasing payment', paid_out: 'Paid' };
+// The agency pays the contractor directly; the contractor then pays SAT.ai's 1% fee.
+const PAY = {
+  awarded: 'Awarded, work underway', work_submitted: 'Work done, waiting for approval', approved: 'Approved, agency paying the contractor',
+  city_paid: 'Contractor paid by the agency', fee_billing: 'Contractor paid by the agency', fee_billed: 'Contractor paid by the agency', fee_paid: 'Contractor paid by the agency',
+  pending_funding: 'Awarded, work underway', funding: 'Processing payment', funding_pending: 'Waiting for payment confirmation', funded: 'Awarded, work underway', releasing: 'Releasing payment', paid_out: 'Paid',
+};
 
 // Real-Time Incident Tracker. React Native has no built-in EventSource, so this polls every 4 s while
 // a report is open. For true push, use a library such as react-native-sse against /api/incidents/:code/stream,
@@ -84,8 +89,7 @@ export default function TrackerScreen({ initialCode }) {
               <Text style={s.h2}>Repair contract</Text>
               <Text style={s.p}>{t.contract.vendor_name}</Text>
               <Line k="Contract amount" v={usd(t.contract.amount_cents)} />
-              <Line k="Platform fee (1%)" v={usd(t.contract.fee_cents)} />
-              <Line k="Contractor payout" v={usd(t.contract.vendor_net_cents)} />
+              <Line k="Platform fee (1%, paid by the contractor)" v={usd(t.contract.fee_cents)} />
               <Line k="Payment" v={PAY[t.contract.status] || t.contract.status} />
             </View>
           )}

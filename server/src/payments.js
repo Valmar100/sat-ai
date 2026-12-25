@@ -1,21 +1,24 @@
 import crypto from 'node:crypto';
 import { config } from './config.js';
 
+// Money model: the agency pays the prime contractor directly, through its own accounts payable, and
+// SAT.ai never holds the agency's money. Once the agency records that payment, SAT.ai bills the prime
+// contractor its commission. Subcontractors are paid by the prime and pay nothing.
+
 // Platform commission: 1% by default (PLATFORM_FEE_BPS=100), rounded to the nearest cent.
 export const feeCents = (amountCents) => Math.round((amountCents * config.feeBps) / 10000);
 
-// "mock" keeps a ledger and pretends money moved. Use it for demos and tests.
+// "mock" bills and collects nothing real. The contractor portal offers a test-mode "Pay fee" button.
 const mock = {
   name: 'mock',
-  async fund(contract) { return { ref: `mock_pi_${contract.id}`, status: 'succeeded' }; },
-  async payout(contract, vendor, { subs = [] } = {}) {
-    return { ref: `mock_tr_${contract.id}`, subRefs: Object.fromEntries(subs.map((s) => [s.id, `mock_tr_${contract.id}_sub_${s.id}`])) };
-  },
+  async billFee(contract) { return { ref: `mock_inv_${contract.id}`, url: null }; },
+  async payFee(contract) { return { ref: `mock_feepay_${contract.id}` }; },
 };
 
-// Reference adapter for Stripe "separate charges and transfers". NOT exercised by the test suite and
-// not run against live Stripe: verify every parameter against Stripe's current docs, run it in test
-// mode, and have counsel confirm your money-movement model (see README) before using real funds.
+// Reference adapter for Stripe Invoicing: one invoice per contract, sent to the prime contractor by
+// Stripe and paid on Stripe's hosted page; the invoice.paid webhook (app.js) marks the fee paid.
+// NOT exercised by the test suite and not run against live Stripe: check every parameter against
+// Stripe's current API docs and run it in test mode before using it.
 async function stripe(pathname, params, idempotencyKey) {
   const res = await fetch(`https://api.stripe.com/v1${pathname}`, {
     method: 'POST',
@@ -29,33 +32,24 @@ async function stripe(pathname, params, idempotencyKey) {
 
 const stripeProvider = {
   name: 'stripe',
-  async fund(contract) {
-    const pi = await stripe('/payment_intents', {
-      amount: String(contract.amount_cents), currency: 'usd', 'automatic_payment_methods[enabled]': 'true',
-      transfer_group: `contract_${contract.id}`, 'metadata[contract_id]': String(contract.id),
-    }, `sat_ai_fund_${contract.id}`);
-    // The agency confirms payment client-side with this secret; the webhook below finalizes funding.
-    return { ref: pi.id, status: 'requires_payment', clientSecret: pi.client_secret };
+  // Returns { ref: invoice id, url: hosted invoice page, customer } and leaves the invoice open.
+  async billFee(contract, vendor) {
+    const id = contract.id;
+    const customer = vendor.stripe_customer_id || (await stripe('/customers', {
+      name: vendor.name, ...(vendor.email ? { email: vendor.email } : {}), 'metadata[vendor_id]': String(vendor.id),
+    }, `sat_ai_customer_${vendor.id}`)).id;
+    const description = `SAT.ai platform fee (${config.feeBps / 100}%) on contract ${contract.incident_code}`;
+    const inv = await stripe('/invoices', {
+      customer, collection_method: 'send_invoice', days_until_due: '30', auto_advance: 'false',
+      description, 'metadata[contract_id]': String(id),
+    }, `sat_ai_fee_invoice_${id}`);
+    await stripe('/invoiceitems', { customer, invoice: inv.id, amount: String(contract.fee_cents), currency: 'usd', description }, `sat_ai_fee_item_${id}`);
+    const done = await stripe(`/invoices/${inv.id}/finalize`, {}, `sat_ai_fee_finalize_${id}`);
+    await stripe(`/invoices/${inv.id}/send`, {}, `sat_ai_fee_send_${id}`);
+    return { ref: inv.id, url: done.hosted_invoice_url || null, customer };
   },
-  // primeCents is the prime's share after the fee and its subcontractors; each sub gets its own transfer.
-  // Every account is checked before any money moves, and each transfer has its own idempotency key,
-  // so a retry after a failure part-way through never pays anyone twice.
-  async payout(contract, vendor, { primeCents = contract.vendor_net_cents, subs = [] } = {}) {
-    const stop = (m) => { const e = new Error(m); e.status = 409; throw e; };
-    if (primeCents > 0 && !vendor.stripe_account_id) stop('Contractor has not finished payout onboarding');
-    const unpaid = subs.filter((s) => !s.vendor?.stripe_account_id);
-    if (unpaid.length) stop(`Subcontractor${unpaid.length > 1 ? 's' : ''} ${unpaid.map((s) => s.name).join(', ')} must have a SAT.ai contractor profile with finished payout onboarding before payment can be released`);
-    const common = { currency: 'usd', transfer_group: `contract_${contract.id}`, 'metadata[contract_id]': String(contract.id) };
-    let ref = null;
-    if (primeCents > 0) {
-      ref = (await stripe('/transfers', { ...common, amount: String(primeCents), destination: vendor.stripe_account_id }, `sat_ai_payout_${contract.id}`)).id;
-    }
-    const subRefs = {};
-    for (const s of subs) {
-      subRefs[s.id] = (await stripe('/transfers', { ...common, amount: String(s.amount_cents), destination: s.vendor.stripe_account_id, 'metadata[subcontract_id]': String(s.id) }, `sat_ai_payout_${contract.id}_sub_${s.id}`)).id;
-    }
-    return { ref: ref || Object.values(subRefs)[0], subRefs };
-  },
+  // With Stripe the contractor pays on the invoice page, never through SAT.ai's own screens.
+  async payFee() { const e = new Error('Pay the fee from the invoice Stripe emailed you'); e.status = 409; throw e; },
 };
 
 export const provider = () => (config.paymentProvider === 'stripe' ? stripeProvider : mock);

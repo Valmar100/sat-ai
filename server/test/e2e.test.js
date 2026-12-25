@@ -129,7 +129,7 @@ test('vendor matching stays instant with ~13,500 contractors indexed', () => {
   assert.ok(ms < 5, `match took ${ms}ms`);
 });
 
-test('full money flow: two bids, cheaper wins, 1% fee, ledger balances, paid exactly once', async () => {
+test('full money flow: cheaper bid wins, agency pays the contractor directly, SAT.ai bills and records the 1% once', async () => {
   const p1 = await login('paving1.philadelphia@demo.test');
   const p2 = await login('paving2.philadelphia@demo.test');
   const opp = (await call('GET', '/api/vendor/opportunities', { token: p1 })).data.opportunities.find((o) => o.jurisdiction === 'Philadelphia, PA');
@@ -148,20 +148,35 @@ test('full money flow: two bids, cheaper wins, 1% fee, ledger balances, paid exa
   const accepted = await call('POST', `/api/bids/${detail.bids[0].id}/accept`, { token: staff, json: {} });
   assert.equal(accepted.data.feeCents, 381);
   const cid = accepted.data.contractId;
-  assert.equal((await call('POST', `/api/contracts/${cid}/fund`, { token: staff })).data.status, 'funded');
-  assert.equal((await call('POST', `/api/contracts/${cid}/fund`, { token: staff })).status, 409);
+  assert.equal((await call('POST', `/api/contracts/${cid}/fund`, { token: staff })).status, 404, 'agencies no longer pay through SAT.ai');
   assert.equal((await call('POST', `/api/contracts/${cid}/complete`, { token: p1, json: {} })).status, 403);
+  assert.equal((await call('POST', `/api/contracts/${cid}/city-payment`, { token: staff, json: { payment_ref: 'too early' } })).status, 409, 'work must be approved first');
   assert.equal((await call('POST', `/api/contracts/${cid}/complete`, { token: p2, json: { note: 'Patched' } })).status, 200);
   const both = await Promise.all([call('POST', `/api/contracts/${cid}/approve`, { token: staff }), call('POST', `/api/contracts/${cid}/approve`, { token: staff })]);
   assert.deepEqual(both.map((a) => a.status).sort(), [200, 409]);
+  assert.equal((await tracker(S.code)).status, 'approved');
+  assert.equal((await call('POST', `/api/contracts/${cid}/city-payment`, { token: p2, json: { payment_ref: 'x' } })).status, 403, 'only the agency records its payment');
+  assert.equal((await call('POST', `/api/contracts/${cid}/city-payment`, { token: staff, json: { payment_ref: ' ' } })).status, 400, 'a payment reference is required');
+  const paid = await Promise.all([1, 2].map(() => call('POST', `/api/contracts/${cid}/city-payment`, { token: staff, json: { payment_ref: 'CHK-004512' } })));
+  assert.deepEqual(paid.map((a) => a.status).sort(), [200, 409], 'recorded and billed exactly once');
+  assert.equal(paid.find((a) => a.status === 200).data.status, 'fee_billed');
   const t = await tracker(S.code);
   assert.equal(t.status, 'paid');
   assert.ok(t.steps.every((s) => s.state === 'done'));
+  assert.equal(t.contract.status, 'fee_billed');
   const sum = (k) => db.prepare('SELECT COALESCE(SUM(amount_cents),0) s FROM ledger WHERE kind=?').get(k).s;
-  assert.equal(sum('funding'), 38050);
-  assert.equal(sum('platform_fee') + sum('vendor_payout'), sum('funding'));
+  assert.equal(sum('platform_fee'), 0, 'nothing in the ledger until the contractor pays the fee');
+  assert.equal(sum('funding') + sum('vendor_payout'), 0, 'SAT.ai never holds or pays out the contract money');
+  const bill = db.prepare('SELECT * FROM outbox WHERE subject=?').get(`SAT.ai platform fee for ${S.code}`);
+  assert.match(bill.body, /fee on that contract is \$3\.81/);
+  assert.equal((await call('POST', `/api/contracts/${cid}/pay-fee`, { token: p1 })).status, 403);
+  const pays = await Promise.all([1, 2].map(() => call('POST', `/api/contracts/${cid}/pay-fee`, { token: p2 })));
+  assert.deepEqual(pays.map((a) => a.status).sort(), [200, 409]);
+  assert.equal(sum('platform_fee'), 381, 'the fee is counted once, when paid');
   const led = (await call('GET', '/api/admin/ledger', { token: await login('admin@demo.test') })).data;
   assert.equal(led.fees_earned_cents, 381);
+  assert.equal(led.city_paid_cents, 38050);
+  assert.equal(led.fees_outstanding_cents, 0);
   assert.ok(led.coverage.town > 20000);
 });
 
@@ -285,7 +300,7 @@ test("Philadelphia's own $34,000 limit: bigger jobs go to the city's formal bidd
   S.phillyBig = { code: r.data.code, incId: inc.id, contractId: ok.data.contractId };
 });
 
-test('subcontractor split: prime pays the 1% on the whole contract, subcontractors are paid directly with no fee', async () => {
+test('subcontractors: the prime lists them and pays them itself; the 1% is billed to the prime on the whole contract', async () => {
   const { contractId: cid, incId, code } = S.phillyBig;
   const p1 = await login('paving1.philadelphia@demo.test');
   const p2 = await login('paving2.philadelphia@demo.test');
@@ -297,47 +312,72 @@ test('subcontractor split: prime pays the 1% on the whole contract, subcontracto
   const second = await add(p1, { name: 'Line Striping LLC', amount_cents: 500000 });
   assert.equal(second.status, 201);
   assert.equal(second.data.split.prime_keeps_cents, 3500000 - 35000 - 1500000);
-  const tooMuch = await add(p1, { name: 'Too Big Co', amount_cents: 2000000 });
-  assert.equal(tooMuch.status, 400, 'subcontractors can never get more than the prime has left');
+  assert.equal((await add(p1, { name: 'Too Big Co', amount_cents: 2000000 })).status, 400, 'subcontractors can never add up to more than the prime has left');
   assert.equal((await call('DELETE', `/api/contracts/${cid}/subcontracts/${second.data.id}`, { token: p1 })).status, 200);
 
   const mine = (await call('GET', '/api/vendor/contracts', { token: p1 })).data.contracts.find((c) => c.id === cid);
   assert.deepEqual(mine.subcontracts.map((x) => [x.name, x.amount_cents]), [['Ridge Ave Concrete', 1000000]]);
   assert.equal(mine.split.prime_keeps_cents, 2465000);
 
-  assert.equal((await call('POST', `/api/contracts/${cid}/fund`, { token: staff })).data.status, 'funded');
   assert.equal((await call('POST', `/api/contracts/${cid}/complete`, { token: p1, json: { note: 'Repaved' } })).status, 200);
   assert.equal((await add(p1, { name: 'Late Co', amount_cents: 1000 })).status, 409, 'list is fixed once work is submitted');
-  const agencyView = (await call('GET', `/api/agency/incidents/${incId}`, { token: staff })).data.contract;
-  assert.equal(agencyView.subcontracts.length, 1);
+  assert.equal((await call('GET', `/api/agency/incidents/${incId}`, { token: staff })).data.contract.subcontracts.length, 1, 'the agency sees who did the work');
   assert.equal((await call('POST', `/api/contracts/${cid}/approve`, { token: staff })).status, 200);
+  assert.equal((await call('POST', `/api/contracts/${cid}/city-payment`, { token: staff, json: { payment_ref: 'ACH-7781' } })).status, 200);
 
-  const rows = db.prepare('SELECT kind, amount_cents, subcontract_id FROM ledger WHERE contract_id=? ORDER BY id').all(cid);
-  assert.deepEqual(rows.map((x) => [x.kind, x.amount_cents, x.subcontract_id != null]), [
-    ['funding', 3500000, false], ['platform_fee', 35000, false], ['vendor_payout', 2465000, false], ['vendor_payout', 1000000, true],
-  ]);
-  assert.equal(db.prepare('SELECT payout_ref FROM subcontracts WHERE contract_id=?').get(cid).payout_ref, `mock_tr_${cid}_sub_${db.prepare('SELECT id FROM subcontracts WHERE contract_id=?').get(cid).id}`);
-  const sum = (k) => db.prepare('SELECT COALESCE(SUM(amount_cents),0) s FROM ledger WHERE kind=?').get(k).s;
-  assert.equal(sum('platform_fee') + sum('vendor_payout'), sum('funding'), 'ledger still balances to the cent');
+  const c = db.prepare('SELECT * FROM contracts WHERE id=?').get(cid);
+  assert.equal(c.status, 'fee_billed');
+  assert.equal(c.city_paid_ref, 'ACH-7781');
+  assert.equal(c.fee_cents, 35000, 'the fee is on the whole $35,000, not on the prime\'s share');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM ledger WHERE contract_id=? AND kind='vendor_payout'").get(cid).n, 0, 'SAT.ai pays no one');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM outbox WHERE subject LIKE ?').get(`Subcontract payment%${code}%`).n, 0);
+  assert.equal((await call('POST', `/api/contracts/${cid}/pay-fee`, { token: p1 })).status, 200);
+  assert.equal(db.prepare("SELECT SUM(amount_cents) s FROM ledger WHERE contract_id=?").get(cid).s, 35000, 'only the fee is in the ledger');
   assert.equal((await tracker(code)).status, 'paid');
-  const mail = db.prepare(`SELECT body FROM outbox WHERE subject=? ORDER BY id DESC`).get(`Payment released (${code})`).body;
-  assert.match(mail, /\$24,650\.00/);
-  assert.match(mail, /Ridge Ave Concrete \$10,000\.00/);
 });
 
-test('admin ledger estimates Stripe costs per contract and in total', async () => {
+test('fee billing that fails leaves the agency payment recorded, and the admin can bill again', async () => {
+  const r = await report({ description: GOOD, at: [39.9800, -75.1500], address: '2000 N Broad St' });
+  const p1 = await login('paving1.philadelphia@demo.test');
+  const staff = await login('staff.philadelphia@demo.test');
+  const opp = (await call('GET', '/api/vendor/opportunities', { token: p1 })).data.opportunities.find((o) => o.address === '2000 N Broad St');
+  await call('POST', `/api/bid-requests/${opp.id}/bids`, { token: p1, json: { amount_cents: 60000, days: 2 } });
+  const inc = (await queue(staff, 'active')).find((i) => i.code === r.data.code);
+  const bid = (await call('GET', `/api/agency/incidents/${inc.id}`, { token: staff })).data.bids[0];
+  const { contractId } = (await call('POST', `/api/bids/${bid.id}/accept`, { token: staff, json: {} })).data;
+  await call('POST', `/api/contracts/${contractId}/complete`, { token: p1, json: {} });
+  await call('POST', `/api/contracts/${contractId}/approve`, { token: staff });
+  const { provider } = await import('../src/payments.js');
+  const real = provider().billFee;
+  provider().billFee = async () => { throw new Error('Stripe is down'); };
+  try {
+    const paid = await call('POST', `/api/contracts/${contractId}/city-payment`, { token: staff, json: { payment_ref: 'CHK-1' } });
+    assert.equal(paid.status, 200);
+    assert.equal(paid.data.status, 'city_paid');
+    assert.match(paid.data.billing_error, /Stripe is down/);
+  } finally { provider().billFee = real; }
+  const admin = await login('admin@demo.test');
+  assert.ok((await call('GET', '/api/admin/ledger', { token: admin })).data.unbilled.some((u) => u.id === contractId));
+  assert.equal((await call('POST', `/api/contracts/${contractId}/city-payment`, { token: staff, json: { payment_ref: 'CHK-2' } })).status, 409, 'the payment is not recorded twice');
+  assert.equal((await call('POST', `/api/admin/contracts/${contractId}/bill-fee`, { token: admin })).data.status, 'fee_billed');
+  assert.equal((await call('POST', `/api/admin/contracts/${contractId}/bill-fee`, { token: admin })).status, 409);
+  assert.equal(db.prepare('SELECT city_paid_ref FROM contracts WHERE id=?').get(contractId).city_paid_ref, 'CHK-1');
+  S.unpaidFee = { code: r.data.code };
+});
+
+test('admin ledger estimates what Stripe charges to collect the fee', async () => {
   const led = (await call('GET', '/api/admin/ledger', { token: await login('admin@demo.test') })).data;
   const sc = led.stripe_costs;
-  assert.ok(sc.paid_out.contracts >= 2);
-  assert.equal(sc.paid_out.fee_cents, led.fees_earned_cents, 'fees in the estimate match the ledger');
-  assert.equal(sc.paid_out.net_cents, sc.paid_out.fee_cents - sc.paid_out.stripe_cents);
+  assert.equal(sc.paid.contracts, 2, 'the two fees paid so far');
+  assert.equal(sc.paid.fee_cents, led.fees_earned_cents, 'fees in the estimate match the ledger');
+  assert.equal(sc.paid.net_cents, sc.paid.fee_cents - sc.paid.stripe_cents);
+  assert.equal(led.fees_outstanding_cents, 600, 'the $600 job is billed and not paid yet');
   const big = sc.contracts.find((c) => c.code === S.phillyBig.code);
-  // $35,000 in by bank transfer: 0.8% would be $280, capped at $5. Two payouts: $24,650 and $10,000.
-  assert.equal(big.ach_in_cents, 500);
-  assert.equal(big.payout_cents, (6163 + 25) + (2500 + 25));
-  assert.equal(big.account_cents, 400);
-  assert.equal(big.net_cents, 35000 - 500 - 8713 - 400);
-  assert.equal(led.recent.filter((x) => x.sub).length, 1, 'subcontractor payouts are marked in the ledger');
+  // A $350 fee: Stripe Invoicing 0.4% = $1.40, bank transfer 0.8% = $2.80.
+  assert.equal(big.invoice_cents, 140);
+  assert.equal(big.payment_cents, 280);
+  assert.equal(big.net_cents, 35000 - 420);
+  assert.equal(sc.prices.readOn, '2026-12-24');
 });
 
 test('directory filters by state, hides emails, and labels sample listings', async () => {

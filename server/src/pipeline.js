@@ -13,7 +13,8 @@ import { buildPacket, packetText, renderPacketPdf } from './packet.js';
 
 export const STATUS_LABELS = {
   received: 'Received', under_review: 'Awaiting staff review', bidding: 'Open for bids', awarded: 'Contractor selected',
-  funded: 'Funds secured, work underway', work_submitted: 'Work done, awaiting approval', paid: 'Complete, contractor paid',
+  funded: 'Funds secured, work underway', work_submitted: 'Work done, awaiting approval', approved: 'Work approved, agency paying the contractor',
+  paid: 'Complete, contractor paid',
   forwarded: 'With the responsible office',
   unrouted: 'Outside covered areas',
   duplicate: 'Linked to an earlier report', rejected: 'Closed by staff', resolved: 'Resolved',
@@ -26,7 +27,7 @@ export const newCode = () => {
   return `SAT-${h.slice(0, 4)}-${h.slice(4)}`;
 };
 
-const OPEN_STATUSES = ['under_review', 'bidding', 'awarded', 'funded', 'work_submitted', 'forwarded'];
+const OPEN_STATUSES = ['under_review', 'bidding', 'awarded', 'funded', 'work_submitted', 'approved', 'forwarded'];
 
 function findDuplicate(db, inc) {
   if (inc.location_precision !== 'gps') return null;
@@ -144,7 +145,7 @@ export async function processIncident(ctx, incidentId) {
 const STEP_LABELS = {
   delivered: 'Evidence file sent to police',
   received: 'Report received', triaged: 'AI triage', routed: 'Sent to the right office', bidding: 'Open for contractor bids',
-  awarded: 'Contractor selected', funded: 'Funds secured', completed: 'Work completed', paid: 'Contractor paid', resolved: 'Resolved',
+  awarded: 'Contractor selected', completed: 'Work completed', approved: 'Work approved', paid: 'Contractor paid by the agency', resolved: 'Resolved',
 };
 const CRIME_STEP_LABELS = { received: 'Report received', routed: 'Matched to the right police department', delivered: 'Evidence file sent to police', resolved: 'Reviewed by police' };
 
@@ -197,7 +198,7 @@ export function buildTracker(db, code) {
   const crimePath = inc.kind === 'crime';
   const held = crimePath && have.has('held') && !have.has('delivered');
   const keys = crimePath ? ['received', 'routed', 'delivered', 'resolved']
-    : contractorPath ? ['received', 'triaged', 'routed', 'bidding', 'awarded', 'funded', 'completed', 'paid'] : ['received', 'triaged', 'routed', 'resolved'];
+    : contractorPath ? ['received', 'triaged', 'routed', 'bidding', 'awarded', 'completed', 'approved', 'paid'] : ['received', 'triaged', 'routed', 'resolved'];
   let currentSet = false;
   const steps = keys.map((key) => {
     const done = have.has(key);

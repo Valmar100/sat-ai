@@ -1,6 +1,6 @@
-// Who gets what from one contract, in integer cents. The platform fee (1% by default) is taken from the
-// prime contractor on the whole contract amount. Subcontractors are paid their full amounts out of the
-// prime's share and pay no fee. Pure module (no I/O), shared by the server and the cost estimate.
+// Who ends up with what from one contract, in integer cents. The agency pays the prime contractor the
+// whole amount directly. SAT.ai bills the prime its fee (1% by default) on that whole amount. The prime
+// pays its subcontractors their full amounts; they pay no fee. Pure module (no I/O).
 
 export const MAX_SUBCONTRACTS = 10;
 
@@ -11,9 +11,9 @@ export function contractSplit(amountCents, feeCents, subs = []) {
   return {
     amount_cents: amountCents,
     fee_cents: feeCents,
-    to_prime_cents: toPrime, // what the prime is owed before it pays its subcontractors
-    sub_total_cents: subTotal,
-    prime_keeps_cents: toPrime - subTotal, // what SAT.ai transfers to the prime itself
+    to_prime_cents: toPrime, // the agency's payment less SAT.ai's fee
+    sub_total_cents: subTotal, // what the prime pays its subcontractors
+    prime_keeps_cents: toPrime - subTotal, // what the prime keeps after both
   };
 }
 

@@ -1,6 +1,6 @@
 # SAT.ai mobile (iOS + Android)
 
-Source for the citizen app: report with camera/video/GPS, then follow the report live to contractor payout.
+Source for the citizen app: report with camera/video/GPS, then follow the report live until the agency pays the contractor.
 It uses Expo so one codebase builds for both stores. Versions are intentionally not pinned here: let Expo pick compatible ones.
 
 ```bash

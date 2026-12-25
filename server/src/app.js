@@ -16,7 +16,7 @@ import { createGeoIndex } from './geoindex.js';
 import { loadGeodata } from './geodata.js';
 import { SIZE_LABELS, SIZE_ORDER } from './catalog.js';
 import { STATUS_LABELS, buildTracker, newCode, openBidRequest, processIncident, statusLabel } from './pipeline.js';
-import { acceptBid, addSubcontract, approveWork, finalizeFunding, fundContract, listSubcontracts, removeSubcontract, submitWork } from './contracts.js';
+import { acceptBid, addSubcontract, approveWork, billFee, listSubcontracts, markFeePaid, payFee, recordCityPayment, removeSubcontract, submitWork } from './contracts.js';
 import { purchasingRule } from './purchasing.js';
 import { contractSplit } from './split.js';
 import { STRIPE_PRICES, stripeCosts, stripeCostTotals } from './costs.js';
@@ -97,9 +97,10 @@ export function createApp(db) {
       throw httpError(400, 'Bad signature');
     }
     const event = JSON.parse(raw);
-    if (event.type === 'payment_intent.succeeded') {
+    // The contractor paid SAT.ai's fee invoice (see payments.js).
+    if (event.type === 'invoice.paid') {
       const id = Number(event.data?.object?.metadata?.contract_id);
-      if (id) finalizeFunding(ctx, id, event.data.object.id);
+      if (id) markFeePaid(ctx, id, event.data.object.id);
     }
     res.json({ received: true });
   }));
@@ -129,7 +130,7 @@ export function createApp(db) {
       trades: Object.entries(TRADE_LABELS).map(([key, label]) => ({ key, label })),
       map: { ...mapMeta(mapProvider, config), start: config.mapStart, streetsUrl: config.streetsUrl, sample: false },
       states: coverage, totals, sizeLabels: SIZE_LABELS, crimeTypes: CRIME_CATEGORIES.map((key) => ({ key, label: CATEGORIES[key].label })), pdf: true,
-      confidenceThreshold: config.confidenceThreshold, feeBps: config.feeBps,
+      confidenceThreshold: config.confidenceThreshold, feeBps: config.feeBps, testPayments: config.paymentProvider !== 'stripe',
       statusLabels: STATUS_LABELS, demoLogins: config.demo ? DEMO_LOGINS : undefined,
     });
   });
@@ -365,7 +366,7 @@ export function createApp(db) {
   // ---------- Agency console ----------
   const agency = requireAuth(db, 'agency');
   const BUCKETS = {
-    review: ['under_review'], active: ['bidding', 'awarded', 'funded', 'work_submitted'], forwarded: ['forwarded'],
+    review: ['under_review'], active: ['bidding', 'awarded', 'funded', 'work_submitted', 'approved'], forwarded: ['forwarded'],
     closed: ['paid', 'resolved', 'rejected', 'duplicate'],
   };
 
@@ -384,7 +385,7 @@ export function createApp(db) {
   // A contract with its subcontractors and who gets what (see split.js).
   const withSplit = (c) => {
     if (!c) return c;
-    const subcontracts = listSubcontracts(db, c.id).map((x) => ({ id: x.id, name: x.name, amount_cents: x.amount_cents, linked: x.vendor_id != null, paid: x.payout_ref != null }));
+    const subcontracts = listSubcontracts(db, c.id).map((x) => ({ id: x.id, name: x.name, amount_cents: x.amount_cents }));
     return { ...c, subcontracts, split: contractSplit(c.amount_cents, c.fee_cents, subcontracts) };
   };
 
@@ -454,8 +455,9 @@ export function createApp(db) {
   });
 
   app.post('/api/bids/:id/accept', agency, wrap(async (req, res) => res.json(await acceptBid(ctx, { bidId: Number(req.params.id), user: req.user, procurementRef: req.body.procurement_ref }))));
-  app.post('/api/contracts/:id/fund', agency, wrap(async (req, res) => res.json(await fundContract(ctx, { contractId: Number(req.params.id), user: req.user }))));
   app.post('/api/contracts/:id/approve', agency, wrap(async (req, res) => res.json(await approveWork(ctx, { contractId: Number(req.params.id), user: req.user }))));
+  // The agency pays the contractor itself, then records the payment here; SAT.ai then bills its fee.
+  app.post('/api/contracts/:id/city-payment', agency, wrap(async (req, res) => res.json(await recordCityPayment(ctx, { contractId: Number(req.params.id), user: req.user, paymentRef: req.body.payment_ref }))));
 
   // ---------- Contractor portal ----------
   const vendorOnly = requireAuth(db, 'vendor');
@@ -490,45 +492,47 @@ export function createApp(db) {
   }));
 
   app.get('/api/vendor/contracts', vendorOnly, (req, res) => {
-    res.json({ contracts: db.prepare(`SELECT c.id, c.amount_cents, c.fee_cents, c.vendor_net_cents, c.status, c.work_note, i.code, i.address, i.category, d.name department
+    res.json({ contracts: db.prepare(`SELECT c.id, c.amount_cents, c.fee_cents, c.vendor_net_cents, c.status, c.work_note, c.fee_invoice_url, i.code, i.address, i.category, d.name department
       FROM contracts c JOIN incidents i ON i.id=c.incident_id JOIN departments d ON d.id=c.department_id WHERE c.vendor_id=? ORDER BY c.id DESC`).all(req.user.vendor_id)
       .map((c) => ({ ...withSplit(c), category_label: CATEGORIES[c.category].label })) });
   });
   app.post('/api/contracts/:id/subcontracts', vendorOnly, (req, res) => {
-    res.status(201).json(addSubcontract(ctx, { contractId: Number(req.params.id), user: req.user, name: req.body.name, email: req.body.email, amountCents: req.body.amount_cents }));
+    res.status(201).json(addSubcontract(ctx, { contractId: Number(req.params.id), user: req.user, name: req.body.name, amountCents: req.body.amount_cents }));
   });
   app.delete('/api/contracts/:id/subcontracts/:subId', vendorOnly, (req, res) => {
     removeSubcontract(ctx, { contractId: Number(req.params.id), subId: Number(req.params.subId), user: req.user });
     res.json({ ok: true });
   });
+  // Test mode only: the contractor pays SAT.ai's fee here. With Stripe it pays on the invoice page.
+  app.post('/api/contracts/:id/pay-fee', vendorOnly, wrap(async (req, res) => res.json(await payFee(ctx, { contractId: Number(req.params.id), user: req.user }))));
   app.post('/api/contracts/:id/complete', vendorOnly, wrap(async (req, res) => { await submitWork(ctx, { contractId: Number(req.params.id), user: req.user, note: req.body.note }); res.json({ ok: true }); }));
 
   // ---------- Platform admin ----------
   const admin = requireAuth(db, 'admin');
 
   // Stripe's likely cost for each contract and for everything paid out so far (see costs.js). Estimates only.
+  // What Stripe likely charges to collect SAT.ai's fee, per contract and for fees paid so far (see costs.js).
   const stripeCostReport = () => {
-    const rows = db.prepare(`SELECT c.id, c.amount_cents, c.fee_cents, c.vendor_id, c.status, c.updated_at, i.code
-      FROM contracts c JOIN incidents i ON i.id=c.incident_id WHERE c.status NOT IN ('pending_funding','funding') ORDER BY c.id DESC`).all();
-    const shaped = rows.map((c) => {
-      const subs = listSubcontracts(db, c.id);
-      const split = contractSplit(c.amount_cents, c.fee_cents, subs);
-      const payouts = [...(split.prime_keeps_cents > 0 ? [split.prime_keeps_cents] : []), ...subs.map((x) => x.amount_cents)];
-      const payees = [...(split.prime_keeps_cents > 0 ? [`v${c.vendor_id}`] : []), ...subs.map((x) => (x.vendor_id ? `v${x.vendor_id}` : `s${x.id}`))];
-      return { ...c, subs: subs.length, payouts, payees, month: c.updated_at.slice(0, 7) };
-    });
+    const rows = db.prepare(`SELECT c.id, c.amount_cents, c.fee_cents, c.status, i.code
+      FROM contracts c JOIN incidents i ON i.id=c.incident_id WHERE c.status IN ('fee_billing','fee_billed','fee_paid','city_paid') ORDER BY c.id DESC`).all();
     return {
       prices: STRIPE_PRICES,
-      paid_out: stripeCostTotals(shaped.filter((c) => c.status === 'paid_out')),
-      contracts: shaped.slice(0, 20).map((c) => ({ code: c.code, status: c.status, amount_cents: c.amount_cents, subcontractors: c.subs, ...stripeCosts({ amountCents: c.amount_cents, feeCents: c.fee_cents, payouts: c.payouts }) })),
+      paid: stripeCostTotals(rows.filter((c) => c.status === 'fee_paid')),
+      contracts: rows.slice(0, 20).map((c) => ({ code: c.code, status: c.status, amount_cents: c.amount_cents, subcontractors: listSubcontracts(db, c.id).length, ...stripeCosts({ feeCents: c.fee_cents }) })),
     };
   };
+  // Bills a fee again after billing failed (the agency's payment was recorded, the invoice wasn't sent).
+  app.post('/api/admin/contracts/:id/bill-fee', admin, wrap(async (req, res) => res.json(await billFee(ctx, Number(req.params.id)))));
   app.get('/api/admin/ledger', admin, (req, res) => {
     const sum = (kind) => db.prepare('SELECT COALESCE(SUM(amount_cents),0) s FROM ledger WHERE kind=?').get(kind).s;
     res.json({
       stripe_costs: stripeCostReport(),
-      fee_bps: config.feeBps, funded_cents: sum('funding'), fees_earned_cents: sum('platform_fee'), vendor_payouts_cents: sum('vendor_payout'),
-      closed_contracts: db.prepare("SELECT COUNT(*) c FROM contracts WHERE status='paid_out'").get().c,
+      fee_bps: config.feeBps, fees_earned_cents: sum('platform_fee'),
+      // The agency pays contractors directly; these are what agencies recorded paying, not money SAT.ai held.
+      city_paid_cents: db.prepare('SELECT COALESCE(SUM(amount_cents),0) s FROM contracts WHERE city_paid_at IS NOT NULL').get().s,
+      fees_outstanding_cents: db.prepare("SELECT COALESCE(SUM(fee_cents),0) s FROM contracts WHERE status='fee_billed'").get().s,
+      unbilled: db.prepare("SELECT c.id, c.fee_cents, i.code FROM contracts c JOIN incidents i ON i.id=c.incident_id WHERE c.status='city_paid' ORDER BY c.id").all(),
+      closed_contracts: db.prepare("SELECT COUNT(*) c FROM contracts WHERE status='fee_paid'").get().c,
       connected_police: db.prepare("SELECT COUNT(*) c FROM departments WHERE verified=1 AND opted_out=0").get().c,
       public_police: db.prepare("SELECT COUNT(*) c FROM departments WHERE verified=0 AND public_email_source IS NOT NULL AND opted_out=0").get().c,
       opted_out_police: db.prepare('SELECT COUNT(*) c FROM departments WHERE opted_out=1').get().c,

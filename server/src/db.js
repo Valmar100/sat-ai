@@ -73,16 +73,19 @@ CREATE TABLE IF NOT EXISTS contracts(
   incident_id INTEGER NOT NULL REFERENCES incidents(id), vendor_id INTEGER NOT NULL REFERENCES vendors(id),
   department_id INTEGER NOT NULL REFERENCES departments(id),
   amount_cents INTEGER NOT NULL, fee_cents INTEGER NOT NULL, vendor_net_cents INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'pending_funding', procurement_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'awarded', procurement_ref TEXT,
   funding_ref TEXT, payout_ref TEXT, work_note TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+-- Money SAT.ai itself receives. Since the agency pays contractors directly, new entries are only
+-- platform_fee (when a contractor pays its fee); funding and vendor_payout are from the earlier flow.
 CREATE TABLE IF NOT EXISTS ledger(
   id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id),
   kind TEXT NOT NULL CHECK(kind IN('funding','platform_fee','vendor_payout')),
   amount_cents INTEGER NOT NULL, ref TEXT, created_at TEXT NOT NULL
 );
--- Subcontractors the prime contractor pays out of its share. SAT.ai pays them directly at payout,
--- and they pay no fee: the 1% comes only from the prime contractor, on the whole contract.
+-- Subcontractors on a contract, listed by the prime contractor, which pays them itself. They pay no
+-- fee: the 1% comes only from the prime, on the whole contract. (email, vendor_id and payout_ref are
+-- unused since SAT.ai stopped paying subcontractors; kept so older databases still open.)
 CREATE TABLE IF NOT EXISTS subcontracts(
   id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id),
   name TEXT NOT NULL, email TEXT, vendor_id INTEGER REFERENCES vendors(id), amount_cents INTEGER NOT NULL,
@@ -112,8 +115,10 @@ export function openDb(file = ':memory:') {
   add('incidents', 'kind', "TEXT NOT NULL DEFAULT 'issue'"); add('incidents', 'crime_json', 'TEXT'); add('incidents', 'contact_json', 'TEXT');
   add('departments', 'public_email_source', 'TEXT'); add('departments', 'public_email_url', 'TEXT');
   add('departments', 'opted_out', 'INTEGER NOT NULL DEFAULT 0'); add('departments', 'optout_token', 'TEXT');
-  // A vendor_payout entry with subcontract_id set is a payout to that subcontractor, not to the prime.
   add('ledger', 'subcontract_id', 'INTEGER');
+  // The agency pays the contractor directly; SAT.ai records that payment and bills its fee.
+  for (const col of ['city_paid_ref', 'city_paid_at', 'fee_invoice_ref', 'fee_invoice_url', 'fee_billed_at', 'fee_paid_at', 'fee_paid_ref']) add('contracts', col, 'TEXT');
+  add('vendors', 'stripe_customer_id', 'TEXT');
   add('media', 'sha256', 'TEXT'); add('media', 'metadata', 'TEXT'); add('outbox', 'department_id', 'INTEGER'); add('outbox', 'attachments', 'TEXT');
   return db;
 }
