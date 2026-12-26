@@ -8,7 +8,7 @@ Ready to paste into App Store Connect and Google Play Console. Limits are each s
 - **Short name on the phone:** SAT.ai
 - **Category:** Utilities (Apple: Utilities, second category Navigation is optional; Google: Maps & Navigation or Tools)
 - **Price:** Free, no in-app purchases, no ads
-- **Contact email:** REPLACE (shown on both store pages)
+- **Contact email:** valmar8992@gmail.com (shown on both store pages)
 - **Privacy policy URL:** https://valmar100.github.io/sat-ai/privacy.html once this branch is merged (the live server also serves it at /privacy.html)
 - **Support URL (Apple needs one):** the SAT.ai website address, or a page with the contact email
 

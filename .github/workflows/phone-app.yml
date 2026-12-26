@@ -1,0 +1,60 @@
+# Builds the phone app on Expo's free build service (EAS), started by hand from the Actions tab.
+# Needs one repository secret, EXPO_TOKEN: an access token from your Expo account
+# (expo.dev > Account settings > Access tokens). Nothing else to install.
+#
+# "Try it" builds need no Apple or Google account:
+#   Android: an .apk you can install on any Android phone from the link Expo shows.
+#   iPhone:  a simulator build (runs in Apple's simulator, not on a real iPhone; that needs Apple's $99 account).
+# "Store" builds make the files the App Store and Google Play take (iPhone needs the Apple account linked first).
+name: Phone app builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 'Try it (no store accounts) or Store (needs store accounts)'
+        type: choice
+        options: [try-it, store]
+        default: try-it
+      platform:
+        description: 'Which phones'
+        type: choice
+        options: [android, ios, all]
+        default: android
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Check the Expo token is saved
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Add your Expo access token as the repository secret EXPO_TOKEN (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+      - name: Install
+        run: npm install --no-audit --no-fund && npm install -g eas-cli
+      - name: Check the app's forms against the server's rules
+        run: npm test
+      - name: Link the Expo project (creates it in your account the first time)
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: eas init --non-interactive --force
+      - name: Start the build on Expo
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PROFILE: ${{ inputs.kind == 'store' && 'production' || 'preview' }}
+          PLATFORM: ${{ inputs.platform }}
+        run: eas build --profile "$PROFILE" --platform "$PLATFORM" --non-interactive --no-wait
