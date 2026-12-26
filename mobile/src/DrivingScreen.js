@@ -37,12 +37,14 @@ export default function DrivingScreen({ onBack, onSent }) {
     let gone = false;
     (async () => {
       setMarkList(await savedMarks());
-      const p = await Location.requestForegroundPermissionsAsync();
-      if (!p.granted || gone) return;
-      watch.current = await Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 3000, distanceInterval: 5 }, (pos) => {
-        setFix(pos);
-        setMoving(Number(pos.coords.speed) > MOVING_MPS);
-      });
+      try {
+        const p = await Location.requestForegroundPermissionsAsync();
+        if (!p.granted || gone) return;
+        watch.current = await Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 3000, distanceInterval: 5 }, (pos) => {
+          setFix(pos);
+          setMoving(Number(pos.coords.speed) > MOVING_MPS);
+        });
+      } catch { /* no location: no speed lock, and the form asks for the city */ }
     })();
     return () => { gone = true; watch.current?.remove(); };
   }, []);

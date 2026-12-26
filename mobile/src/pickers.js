@@ -44,13 +44,13 @@ export function useWhere() {
   useEffect(() => {
     let gone = false;
     (async () => {
-      const p = await Location.requestForegroundPermissionsAsync();
-      if (gone) return;
-      if (!p.granted) { setStatus('off'); return; }
       try {
+        const p = await Location.requestForegroundPermissionsAsync();
+        if (gone) return;
+        if (!p.granted) { setStatus('off'); return; }
         const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         if (!gone) { setCoords(pos.coords); setStatus('found'); }
-      } catch { if (!gone) setStatus('off'); }
+      } catch { if (!gone) setStatus('off'); } // location turned off or blocked: show the city search
     })();
     return () => { gone = true; };
   }, []);
