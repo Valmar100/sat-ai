@@ -1,61 +1,84 @@
-// Point this at your server:
-//   iOS simulator:       http://localhost:3000
-//   Android emulator:    http://10.0.2.2:3000
-//   Physical phone:      http://<your computer's LAN IP>:3000   (or your deployed HTTPS URL)
-// Set it with EXPO_PUBLIC_API_URL in a .env file at the project root.
+// Talks to the SAT.ai server, the same one that runs the website.
+// The address comes from EXPO_PUBLIC_API_URL (for testing) or "extra.apiUrl" in app.json (for store builds).
+//   iOS simulator: http://localhost:3000   Android emulator: http://10.0.2.2:3000
+//   Store builds must use the live HTTPS address of the SAT.ai website.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Constants from 'expo-constants';
 
-export const API = process.env.EXPO_PUBLIC_API_URL || 'http://10.0.2.2:3000';
+export const API = (process.env.EXPO_PUBLIC_API_URL || Constants.expoConfig?.extra?.apiUrl || 'http://10.0.2.2:3000').replace(/\/$/, '');
 
-// Report codes saved on this phone. Codes saved before the rename to SAT.ai (key cf_codes) move over once.
+const CODES = 'sat_codes';
+const MARKS = 'sat_drive_marks';
+
+// Report codes saved on this phone, newest first. Codes from the old app (key cf_codes) move over once.
 export async function savedCodes() {
   const old = await AsyncStorage.getItem('cf_codes');
+  const now = JSON.parse((await AsyncStorage.getItem(CODES)) || '[]');
   if (old !== null) {
-    const now = JSON.parse((await AsyncStorage.getItem('sat_codes')) || '[]');
-    await AsyncStorage.setItem('sat_codes', JSON.stringify([...now, ...JSON.parse(old).filter((c) => !now.includes(c))].slice(0, 12)));
+    const merged = [...now, ...JSON.parse(old).filter((c) => !now.includes(c))].slice(0, 12);
+    await AsyncStorage.setItem(CODES, JSON.stringify(merged));
     await AsyncStorage.removeItem('cf_codes');
+    return merged;
   }
-  return JSON.parse((await AsyncStorage.getItem('sat_codes')) || '[]');
+  return now;
 }
+export async function saveCode(code) {
+  const list = await savedCodes();
+  await AsyncStorage.setItem(CODES, JSON.stringify([code, ...list.filter((c) => c !== code)].slice(0, 12)));
+}
+export async function forgetCode(code) {
+  const list = await savedCodes();
+  await AsyncStorage.setItem(CODES, JSON.stringify(list.filter((c) => c !== code)));
+}
+
+// Spots marked while moving (place and time only), to report once stopped.
+export const savedMarks = async () => JSON.parse((await AsyncStorage.getItem(MARKS)) || '[]');
+export const setMarks = (list) => AsyncStorage.setItem(MARKS, JSON.stringify(list.slice(0, 5)));
 
 async function json(res, fallback) {
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || fallback);
+  if (!res.ok) throw Object.assign(new Error(data.error || fallback), { code: data.code });
   return data;
 }
-
-export const getMeta = () => fetch(`${API}/api/meta`).then((r) => json(r, 'Could not reach the server'));
-export const searchPlaces = (q) => fetch(`${API}/api/places/search?q=${encodeURIComponent(q)}`).then((r) => json(r, 'Could not search places'));
-export const getIncident = (code) => fetch(`${API}/api/incidents/${encodeURIComponent(code.trim().toUpperCase())}`).then((r) => json(r, 'Could not load that report'));
-export const mediaUrl = (u) => (u.startsWith('http') ? u : `${API}${u}`);
-
-// media: [{ uri, mimeType?, type?, fileName? }] straight from expo-image-picker
-export async function submitReport({ description, address, email, coords, jurisdictionId, media }) {
-  const fd = new FormData();
-  fd.append('description', description);
-  if (address) fd.append('address', address);
-  if (email) fd.append('email', email);
-  if (coords) { fd.append('lat', String(coords.latitude)); fd.append('lng', String(coords.longitude)); }
-  else fd.append('jurisdiction_id', String(jurisdictionId));
-  media.forEach((m, i) => {
-    const isVideo = (m.type || '').startsWith('video') || (m.mimeType || '').startsWith('video');
-    const type = m.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg');
-    fd.append('media', { uri: m.uri, name: m.fileName || `upload-${i}.${isVideo ? 'mp4' : 'jpg'}`, type });
-  });
-  // Do not set Content-Type yourself: fetch adds the multipart boundary.
-  return json(await fetch(`${API}/api/incidents`, { method: 'POST', body: fd }), 'Could not send the report');
+// A short time limit, so a weak signal shows a clear message instead of a spinner that never stops.
+async function call(path, opts = {}, ms = 20000) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(`${API}${path}`, { ...opts, signal: ctl.signal }); }
+  catch { throw new Error('No connection. Check your signal and try again.'); }
+  finally { clearTimeout(t); }
 }
 
-// Drivers report: fields is a flat object of form values (see server/src/drivingform.js); media as above.
-export async function submitDrivingReport({ fields, coords, jurisdictionId, media }) {
-  const fd = new FormData();
-  fd.append('kind', 'driving');
-  for (const [k, v] of Object.entries(fields)) if (v != null && v !== '') fd.append(k, String(v));
-  if (coords) { fd.append('lat', String(coords.latitude)); fd.append('lng', String(coords.longitude)); }
-  else fd.append('jurisdiction_id', String(jurisdictionId));
+export const searchPlaces = async (q) => (await json(await call(`/api/places/search?q=${encodeURIComponent(q)}`), 'Could not search places')).places;
+export const getReport = async (code) => json(await call(`/api/incidents/${encodeURIComponent(code.trim().toUpperCase())}`), 'Could not load that report');
+export const mediaUrl = (u) => (u.startsWith('http') ? u : `${API}${u}`);
+
+// media: [{ uri, mimeType?, type?, fileName? }] straight from expo-image-picker.
+function addMedia(fd, media) {
   media.forEach((m, i) => {
     const isVideo = (m.type || '').startsWith('video') || (m.mimeType || '').startsWith('video');
-    fd.append('media', { uri: m.uri, name: m.fileName || `upload-${i}.${isVideo ? 'mp4' : 'jpg'}`, type: m.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg') });
+    fd.append('media', { uri: m.uri, name: m.fileName || `photo-${i}.${isVideo ? 'mp4' : 'jpg'}`, type: m.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg') });
   });
-  return json(await fetch(`${API}/api/incidents`, { method: 'POST', body: fd }), 'Could not send the report');
+}
+function addPlace(fd, coords, placeId) {
+  if (coords) { fd.append('lat', String(coords.latitude)); fd.append('lng', String(coords.longitude)); }
+  else fd.append('jurisdiction_id', String(placeId));
+}
+
+// Do not set Content-Type: fetch adds the multipart boundary. Uploads get a longer time limit.
+export async function sendIssue({ description, email, coords, placeId, media }) {
+  const fd = new FormData();
+  fd.append('description', description);
+  if (email) fd.append('email', email);
+  addPlace(fd, coords, placeId);
+  addMedia(fd, media);
+  return json(await call('/api/incidents', { method: 'POST', body: fd }, 90000), 'Could not send the report');
+}
+export async function sendDriving({ fields, coords, placeId, media }) {
+  const fd = new FormData();
+  fd.append('kind', 'driving');
+  for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));
+  addPlace(fd, coords, placeId);
+  addMedia(fd, media);
+  return json(await call('/api/incidents', { method: 'POST', body: fd }, 90000), 'Could not send the report');
 }

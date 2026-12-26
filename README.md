@@ -5,7 +5,7 @@
 A B2G platform where people report everyday problems (potholes, dead streetlights, graffiti, dumping, broken equipment, theft), AI triages and routes each report to the right local, county or state office, local contractors bid on the repair, the agency picks one, and the whole journey is visible to the citizen in real time, from first photo to contractor payout. The platform takes a 1% commission on each completed contract.
 
 ```
-mobile/   Expo (React Native) app for iOS + Android: camera/video upload, GPS, live tracker
+mobile/   Simple Expo (React Native) app for iPhone + Android: report a problem, dangerous driving, my reports
 server/   Node 20+ API, AI pipeline, vendor index, contract ledger, and the web app (served from server/public)
 ```
 
@@ -54,9 +54,9 @@ Also try the other path: the same report with a shorter description (about 0.84)
 | Contractors notified by email | `notify.js` | Matched vendors are emailed with scope, distance and budget. Every email carries an unsubscribe link and postal address, is capped per vendor per day, and is recorded in `outbox` |
 | Contractors bid, agency accepts | `app.js`, `contracts.js` | Sealed bids (citizens only see a count), agency compares ratings and prices, accepts one |
 | All transactions on-platform, 1% fee | `contracts.js`, `payments.js` | Fee is `round(amount × 1%)` in integer cents, deducted from the contractor payout. Ledger entries: funding, platform fee, vendor payout. A test asserts funding = fee + payout to the cent |
-| Drivers report: dangerous driving, DUI, wrong-way, crashes | `drivingform.js`, `drivingroute.js`, `trafficagencies.js`, `mobile/src/DriversScreen.js` | 911 and pull-over stops, then routing to city police, state police, toll road, bridge or transit police; evidence file emailed only to confirmed addresses. See **Drivers report** |
+| Drivers report: dangerous driving, DUI, wrong-way, crashes | `drivingform.js`, `drivingroute.js`, `trafficagencies.js`, `mobile/src/DrivingScreen.js` | 911 and pull-over stops, then routing to city police, state police, toll road, bridge or transit police; evidence file emailed only to confirmed addresses. See **Drivers report** |
 | Real-Time Incident Tracker | `pipeline.js#buildTracker`, SSE in `app.js` | `/api/incidents/:code/stream` pushes a fresh snapshot on every change: triage → routing → bids → award → funding → completion → payout |
-| Mobile apps with photo/video upload | `mobile/` | Camera + library + GPS → same `/api/incidents` endpoint; triage runs in the background so the app returns instantly |
+| Mobile apps with photo upload | `mobile/` | One home screen with three big buttons; camera + library + GPS → same `/api/incidents` endpoint; triage runs in the background so the app returns instantly. Store listing, privacy answers and screenshots in `mobile/store/` |
 | Company directory | `GET /api/vendors`, `vendors.js#importVendorsCsv` | Searchable by trade and area, with emails hidden. Populated from licensed data (see next section) |
 
 ## Nationwide coverage
@@ -140,7 +140,7 @@ The practical path: sign up departments one at a time (largest first), record ea
 
 ## Drivers report
 
-A separate **Drivers report** link (web `#/drivers`, and a *Drivers* tab in the phone app) for people on city streets or highways who see **aggressive or reckless driving, possible drunk or drugged driving (DUI), wrong-way driving, other unsafe or illegal driving, or a crash**. Each report becomes an evidence file (the same one as *Report a crime*, plus the road, direction, vehicle and plate) for the police who patrol that road.
+A separate **Drivers report** link (web `#/drivers`, and *Dangerous driving* in the phone app, which sends anonymous tips only) for people on city streets or highways who see **aggressive or reckless driving, possible drunk or drugged driving (DUI), wrong-way driving, other unsafe or illegal driving, or a crash**. Each report becomes an evidence file (the same one as *Report a crime*, plus the road, direction, vehicle and plate) for the police who patrol that road.
 
 **Safety first.** The form is for after the fact, never for while driving:
 
@@ -264,7 +264,7 @@ Instead, `importVendorsCsv` (and the admin CSV import screen) loads any dataset 
 
 ## Mobile app
 
-See `mobile/README.md`. It is source only: scaffold an Expo project, copy the files in, point it at your server.
+See `mobile/README.md`. It is a complete Expo project (SDK 58): `npm install`, point it at your server, and build for both stores with EAS. The privacy policy both stores ask for is `server/public/privacy.html`, also published with the preview site.
 
 ## Scaling path
 
@@ -291,7 +291,7 @@ These are outside what code can settle. Get advice on each:
 
 Verified by the included tests: formal reports (signature must match, relationship required) and anonymous tips (no identity sent, GPS and camera data removed from a real GPS-tagged photo); the crime report flow (911 stop, validation, anonymous reports, evidence file and PDF with fingerprints, emailing only connected offices, saving for others, admin connecting an office, police review notes); coverage of all 50 states and DC with every size tier; that each state's largest city routes pothole and theft reports inside its own state; routing at every level (Philadelphia, Boise, Burlington, Bar Harbor, rural Presidio County, the Texas DOT); place search; both live maps (privacy filtering, the 650 m crime areas, live updates over the stream, and clicking the map to set a location); the full report → triage → route → verify → bid → accept → fund → complete → payout flow; the fee math and ledger balance; duplicates; state-highway routing; emergency hold-back; threshold enforcement; tenant isolation (agencies can't see each other's reports; vendors can't act as agencies); unsubscribe and email throttling; CSV import; upload validation; live SSE across a whole lifecycle; and that every web view renders real data without script errors.
 
-**Not verified:** the Claude triage path (needs an API key; the code falls back to keywords on any error), real SMTP delivery, the Stripe adapter, the mobile app on a device (only syntax-checked), the real Google, Apple and Azure map services (their servers are blocked from the build machine: each engine was checked in Chrome against a stand-in that implements the same API calls, along with the security policy, the Apple token and every fallback, but not against the services themselves), and load or security testing. Do those before a pilot.
+**Not verified:** the Claude triage path (needs an API key; the code falls back to keywords on any error), real SMTP delivery, the Stripe adapter, the mobile app on a device or as a store build (its bundles build, its forms pass the server's checks and its screens were run in a phone-sized browser), the real Google, Apple and Azure map services (their servers are blocked from the build machine: each engine was checked in Chrome against a stand-in that implements the same API calls, along with the security policy, the Apple token and every fallback, but not against the services themselves), and load or security testing. Do those before a pilot.
 
 ## License
 

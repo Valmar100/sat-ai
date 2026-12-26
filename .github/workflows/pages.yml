@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['site/**', 'server/public/demo.mp4', 'server/public/demo-poster.jpg', '.github/pages-site.sh', '.github/workflows/pages.yml']
+    paths: ['site/**', 'server/public/demo.mp4', 'server/public/privacy.html', 'server/public/demo-poster.jpg', '.github/pages-site.sh', '.github/workflows/pages.yml']
 
 permissions:
   contents: read

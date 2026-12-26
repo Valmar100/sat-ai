@@ -3,6 +3,6 @@
 set -euo pipefail
 out="$1"
 cp site/index.html "$out/index.html"
-cp server/public/demo.mp4 server/public/demo-poster.jpg "$out/"
+cp server/public/demo.mp4 server/public/demo-poster.jpg server/public/privacy.html "$out/"
 touch "$out/.nojekyll"
 du -sh "$out"

@@ -1,0 +1,35 @@
+{
+  "name": "sat-ai-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web",
+    "test": "node --test test/*.test.mjs",
+    "check": "expo export --platform android --platform ios --output-dir dist-check",
+    "build:preview": "eas build --profile preview --platform all",
+    "build:store": "eas build --profile production --platform all",
+    "submit": "eas submit --profile production --platform all"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "expo": "~58.1.5",
+    "expo-constants": "~58.0.16",
+    "expo-image-picker": "~58.0.10",
+    "expo-location": "~58.0.24",
+    "expo-splash-screen": "~58.0.16",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1"
+  },
+  "devDependencies": {
+    "@expo/metro-runtime": "~58.0.19",
+    "react-dom": "19.3.0",
+    "react-native-web": "~0.21.4"
+  }
+}

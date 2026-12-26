@@ -1,23 +1,45 @@
-# SAT.ai mobile (iOS + Android)
+# SAT.ai phone app (iPhone and Android)
 
-Source for the citizen app: report with camera/video/GPS, then follow the report live to contractor payout.
-It uses Expo so one codebase builds for both stores. Versions are intentionally not pinned here: let Expo pick compatible ones.
+A small, simple version of SAT.ai for phones. One home screen, three big buttons:
+
+- **Report a problem:** tap what's wrong, take a photo, send. Location fills itself in (or type the city).
+- **Dangerous driving:** reckless, drunk or wrong-way driving, or a crash, sent to the police for that road as an anonymous tip. While the phone moves faster than about 10 mph, only **Call 911** and **Mark this spot** show (Pennsylvania's hands-free law, 75 Pa.C.S. 3316.1, counts more than one tap as using the phone). A passenger can unlock it.
+- **My reports:** the reports sent from this phone and where each one stands.
+
+It talks to the same server as the website (`server/`), using `POST /api/incidents`, `GET /api/incidents/:code` and `GET /api/places/search`. No accounts, no navigation library, no analytics: five runtime packages on top of Expo.
+
+Signed reports (name, signature, police follow-up), Report a crime, vendor and agency screens stay on the website.
+
+## Run it
 
 ```bash
-npx create-expo-app@latest sat-ai-mobile --template blank
-cd sat-ai-mobile
-# copy App.js and src/ from this folder over the template, and merge the "plugins", "ios" and "android" blocks of app.json
-npx expo install expo-image-picker expo-location @react-native-async-storage/async-storage react-native-safe-area-context
-echo "EXPO_PUBLIC_API_URL=http://<your computer's LAN IP>:3000" > .env
-npx expo start
+cd mobile
+npm install
+echo "EXPO_PUBLIC_API_URL=http://<your computer's LAN IP>:3000" > .env   # the SAT.ai server from ../server
+npx expo start          # scan the QR code with Expo Go on a phone
+npm test                # checks the app's forms against the server's own rules (Node 22+)
+npm run check           # builds the Android and iOS JavaScript bundles
 ```
 
-- Android emulator reaches your computer at `http://10.0.2.2:3000`; the iOS simulator at `http://localhost:3000`; a physical phone needs your LAN IP or a deployed HTTPS URL.
-- Replace the placeholder bundle id / package name in `app.json` (`com.example.satai`).
-- Build store binaries with EAS Build (`npx eas build`).
+Android emulator reaches your computer at `http://10.0.2.2:3000`, the iOS simulator at `http://localhost:3000`.
 
-**Status:** checked with Expo SDK 58 (React Native 0.88), set up exactly as above: the Android bundle builds, and the web build was run against the SAT.ai server to send a report with the device location and follow it in the tracker. It has not yet been run on a physical phone or a store build. The image-picker API has changed across Expo SDK versions (this uses the `mediaTypes: ['images','videos']` form); if your SDK is older, use `MediaTypeOptions.All`. Pop-up messages (`Alert`) don't appear in a web browser, only on phones.
+## Before the stores
 
-**Drivers report tab:** report reckless, drunk or wrong-way driving and crashes (`src/DriversScreen.js`). While the phone moves faster than about 10 mph the form is locked and shows only two one-tap buttons, *Call 911* and *Mark this spot* (saves the place and time on the phone to finish later); a passenger can unlock it with one tap. Not yet run on a phone.
+1. **Host the server.** The GitHub Pages preview has no real server behind it, so the store app needs the SAT.ai server running at a public HTTPS address with a disk that keeps its SQLite file and uploads. Put that address in `app.json` under `expo.extra.apiUrl`. For App Review, a separate test server whose agency emails are off keeps review reports away from real offices.
+2. **Pick the app's permanent ID.** `app.json` uses `com.valmar100.satai` for both the iOS bundle ID and the Android package. It can't change after the first upload.
+3. **Fill in the contact email** in `../server/public/privacy.html` and `store/listing.md`.
 
-**Not included yet:** the Report a crime form (web only for now); push notifications on status changes (Expo push + a server hook on `incident_events`), offline queueing of reports made without signal, and true streaming (the tracker polls every 4 s because React Native has no built-in `EventSource`; the server's SSE endpoint is ready for `react-native-sse`).
+## Build and submit (EAS, Expo's build service)
+
+```bash
+npm install -g eas-cli
+eas login                      # a free Expo account
+eas build:configure
+npm run build:preview          # Android .apk and iOS simulator build to try first
+npm run build:store            # Android .aab and iOS .ipa for the stores
+npm run submit                 # uploads both (Google: internal testing track first)
+```
+
+EAS signs the iOS build with the Apple Developer account and makes the Android upload key; iPhone builds need no Mac. Store text, screenshots and privacy answers are in `store/`.
+
+**Status:** checked with Expo SDK 58 (React Native 0.88.2): both JavaScript bundles build (about 1.6 MB each), `expo prebuild` produces clean native projects (Android asks only for camera and location; no microphone, background location or overlay permission), the form tests pass against the server's own validation, and every screen was run in a phone-sized browser to make the screenshots. Not yet run on a physical phone or as a store build.
