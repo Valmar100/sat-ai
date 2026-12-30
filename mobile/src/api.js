@@ -4,8 +4,11 @@
 //   Store builds must use the live HTTPS address of the SAT.ai website.
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import { demoGetReport, demoSearchPlaces, demoSendDriving, demoSendIssue } from './demo';
 
 export const API = (process.env.EXPO_PUBLIC_API_URL || Constants.expoConfig?.extra?.apiUrl || 'http://10.0.2.2:3000').replace(/\/$/, '');
+// Demo mode until app.json gets the live server's address: a pretend server on the phone, nothing is sent.
+export const DEMO = Constants.expoConfig?.extra?.demo === true || /REPLACE/i.test(API);
 
 const CODES = 'sat_codes';
 const MARKS = 'sat_drive_marks';
@@ -49,8 +52,8 @@ async function call(path, opts = {}, ms = 20000) {
   finally { clearTimeout(t); }
 }
 
-export const searchPlaces = async (q) => (await json(await call(`/api/places/search?q=${encodeURIComponent(q)}`), 'Could not search places')).places;
-export const getReport = async (code) => json(await call(`/api/incidents/${encodeURIComponent(code.trim().toUpperCase())}`), 'Could not load that report');
+export const searchPlaces = async (q) => DEMO ? demoSearchPlaces(q) : (await json(await call(`/api/places/search?q=${encodeURIComponent(q)}`), 'Could not search places')).places;
+export const getReport = async (code) => DEMO ? demoGetReport(code) : json(await call(`/api/incidents/${encodeURIComponent(code.trim().toUpperCase())}`), 'Could not load that report');
 export const mediaUrl = (u) => (u.startsWith('http') ? u : `${API}${u}`);
 
 // media: [{ uri, mimeType?, type?, fileName? }] straight from expo-image-picker.
@@ -67,6 +70,7 @@ function addPlace(fd, coords, placeId) {
 
 // Do not set Content-Type: fetch adds the multipart boundary. Uploads get a longer time limit.
 export async function sendIssue({ description, email, coords, placeId, media }) {
+  if (DEMO) return demoSendIssue({ description, placeId, media });
   const fd = new FormData();
   fd.append('description', description);
   if (email) fd.append('email', email);
@@ -75,6 +79,7 @@ export async function sendIssue({ description, email, coords, placeId, media }) 
   return json(await call('/api/incidents', { method: 'POST', body: fd }, 90000), 'Could not send the report');
 }
 export async function sendDriving({ fields, coords, placeId, media }) {
+  if (DEMO) return demoSendDriving({ fields, placeId, media });
   const fd = new FormData();
   fd.append('kind', 'driving');
   for (const [k, v] of Object.entries(fields)) fd.append(k, String(v));

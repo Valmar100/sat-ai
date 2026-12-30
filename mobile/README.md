@@ -23,6 +23,10 @@ npm run check           # builds the Android and iOS JavaScript bundles
 
 Android emulator reaches your computer at `http://10.0.2.2:3000`, the iOS simulator at `http://localhost:3000`.
 
+## Demo mode
+
+Until `expo.extra.apiUrl` in `app.json` holds a real server address (it starts as a `REPLACE-...` placeholder), the app runs in demo mode: a pretend server on the phone (`src/demo.js`) takes the reports, keeps them on the phone, sends nothing anywhere, and moves each one a step forward about every 15 seconds. The home screen says so. Setting `expo.extra.demo` to `true` turns demo mode on with a real address too. Put the live server's address in `apiUrl` before a store build.
+
 ## Before the stores
 
 1. **Host the server.** The GitHub Pages preview has no real server behind it, so the store app needs the SAT.ai server running at a public HTTPS address with a disk that keeps its SQLite file and uploads. Put that address in `app.json` under `expo.extra.apiUrl`. For App Review, a separate test server whose agency emails are off keeps review reports away from real offices.

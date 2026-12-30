@@ -56,3 +56,22 @@ test('a spot marked while moving keeps its own time', () => {
   assert.equal(out.fields.occurred_at, at);
   assert.equal(validateDrivingForm(out.fields, Date.parse(at) + 3600e3).value.crime.occurred_at, at);
 });
+
+test('demo mode: a report walks through its steps over time and ends resolved', async () => {
+  const { demoTracker } = await import('../src/demoTracker.js');
+  const at = Date.parse('2026-12-30T12:00:00Z');
+  const r = { kind: 'issue', cat: 0, at, files: 1, place: 'Philadelphia, PA' };
+  const t0 = demoTracker('SAT-AAAA-BBBB', r, at);
+  assert.equal(t0.category_label, 'Pothole or road damage');
+  assert.equal(t0.steps[0].state, 'current');
+  assert.equal(t0.department, null);
+  const t2 = demoTracker('SAT-AAAA-BBBB', r, at + 31000);
+  assert.equal(t2.steps[2].state, 'current');
+  assert.match(t2.department, /demo/);
+  const end = demoTracker('SAT-AAAA-BBBB', r, at + 3600e3);
+  assert.ok(end.steps.every((s) => s.state === 'done'));
+  assert.equal(end.status_label, 'Resolved');
+  const d = demoTracker('SAT-CCCC-DDDD', { kind: 'driving', type: 'wrong_way', at }, at + 20000);
+  assert.equal(d.category_label, 'Wrong-way driving');
+  assert.equal(d.steps.length, 4);
+});

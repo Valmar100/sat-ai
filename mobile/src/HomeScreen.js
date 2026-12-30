@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { call911 } from './ui';
+import { DEMO } from './api';
 import { colors } from './theme';
 
 // Three big choices and nothing else.
@@ -12,7 +13,9 @@ export default function HomeScreen({ go }) {
       <Tile label="Report a problem" hint="Pothole, broken light, trash, graffiti" onPress={() => go('report')} color={colors.yellow} />
       <Tile label="Dangerous driving" hint="Reckless, drunk or wrong-way driver, crash" onPress={() => go('driving')} color={colors.white} />
       <Tile label="My reports" hint="See what's being done" onPress={() => go('reports')} color={colors.white} />
-      <Text style={s.foot}>Your report goes straight to the office that can fix it.</Text>
+      {DEMO
+        ? <Text style={s.demo}>Demo mode: reports stay on this phone and reach no office.</Text>
+        : <Text style={s.foot}>Your report goes straight to the office that can fix it.</Text>}
     </View>
   );
 }
@@ -32,4 +35,5 @@ const s = StyleSheet.create({
   tileText: { fontSize: 26, fontWeight: '800', color: colors.ink },
   tileHint: { fontSize: 16, color: colors.ink2, marginTop: 6 },
   foot: { textAlign: 'center', color: colors.ink2, fontSize: 14, marginTop: 16 },
+  demo: { textAlign: 'center', color: colors.ink, fontSize: 14, marginTop: 16, backgroundColor: colors.yellow, borderRadius: 10, padding: 10, overflow: 'hidden' },
 });
